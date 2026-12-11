@@ -94,13 +94,15 @@ final class CanvasView extends View {
 
     private void refreshBitmap(PDoc doc) {
         long key = moving ? ((long) host.st().layer << 40) ^ ((long) mdx << 20) ^ mdy : Long.MIN_VALUE;
+        if (doc.mode == 1) key = key * 31 + host.st().layer + 1; // 3D: se ve solo el piso actual
         if (bmp != null && bmp.getWidth() == doc.w && bmp.getHeight() == doc.h && bver == doc.version && bkey == key) return;
         if (bmp == null || bmp.getWidth() != doc.w || bmp.getHeight() != doc.h) {
             bmp = Bitmap.createBitmap(doc.w, doc.h, Bitmap.Config.ARGB_8888);
             bmp.setHasAlpha(true);
             buf = new int[doc.w * doc.h];
         }
-        doc.compose(buf, moving ? host.st().layer : -1, mdx, mdy);
+        if (doc.mode == 1) doc.composeSlice(buf, host.st().layer, moving ? host.st().layer : -1, mdx, mdy);
+        else doc.compose(buf, moving ? host.st().layer : -1, mdx, mdy);
         bmp.setPixels(buf, 0, doc.w, 0, 0, doc.w, doc.h);
         bver = doc.version;
         bkey = key;
@@ -436,8 +438,14 @@ final class CanvasView extends View {
     private void pickAt(int x, int y) {
         PDoc doc = host.doc();
         if (x < 0 || y < 0 || x >= doc.w || y >= doc.h) return;
-        refreshBitmap(doc);
-        int c = buf[y * doc.w + x];
+        int c;
+        if (doc.mode == 1) { // 3D: el color del piso actual (no la guía de abajo)
+            PDoc.Layer L = doc.layer(host.st().layer);
+            c = L != null ? L.px[y * doc.w + x] : 0;
+        } else {
+            refreshBitmap(doc);
+            c = buf[y * doc.w + x];
+        }
         if ((c >>> 24) == 0) { host.say("Ahí es transparente"); return; }
         host.pick(c);
     }

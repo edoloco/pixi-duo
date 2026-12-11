@@ -18,11 +18,15 @@ import java.util.zip.Inflater;
  *
  * Órdenes: paint {l,c,b,p:[índices],g}, fill {l,x,y,c,b}, shift {l,dx,dy}, clear {l}, flip {l,v},
  * layerAdd {at}, layerDel {l}, layerMove {l,to}, layerDup {l}, layerMerge {l} (con la de abajo),
- * layerSet {l,name?,vis?,a?} (no se deshace), new {w,h}, load {doc}, undo, redo.
+ * layerSet {l,name?,vis?,a?} (no se deshace), new {w,h,d?,m?}, load {doc}, copyBelow {l}, undo, redo.
  * paint con el mismo g (un trazo) se junta en un solo paso de deshacer.
+ *
+ * Modo 3D (mode = 1, cubitos): cada capa es un PISO (0 = el piso de abajo), w = ancho (x), h = fondo (filas; la fila
+ * 0 es lo de atrás y la última el frente) y la cantidad de capas = alto. Así todas las herramientas y órdenes de
+ * pixel art sirven igual para pintar cada piso.
  */
 final class PDoc {
-    static final int MAX = 512, UNDO_MAX = 200;
+    static final int MAX = 512, MAX3 = 64, UNDO_MAX = 200;
 
     static final class Layer {
         String name;
@@ -35,6 +39,8 @@ final class PDoc {
     }
 
     int w, h;
+    /** 0 = pixel art, 1 = 3D (cubitos: las capas son pisos). */
+    int mode;
     /** Para nombrar "Capa N". */
     int counter;
     final ArrayList<Layer> layers = new ArrayList<>();
@@ -62,7 +68,7 @@ final class PDoc {
         final IntList idx = new IntList(), before = new IntList(), after = new IntList();
         // estructura: la lista de capas antes y después (las capas cambiadas son objetos nuevos)
         ArrayList<Layer> bl, al;
-        int bw, bh, aw, ah, bc, ac;
+        int bw, bh, aw, ah, bc, ac, bm, am;
     }
 
     private final ArrayList<Step> undo = new ArrayList<>(), redo = new ArrayList<>();
@@ -93,6 +99,12 @@ final class PDoc {
             case "fill": ok = fill(o); break;
             case "shift": ok = shift(o); break;
             case "clear": { Layer L = layer(o.optInt("l", -1)); ok = L != null && diff(L, new int[w * h]); break; }
+            case "copyBelow": {
+                int l = o.optInt("l", -1);
+                Layer L = layer(l), B = layer(l - 1);
+                ok = L != null && B != null && diff(L, B.px.clone());
+                break;
+            }
             case "flip": ok = flip(o); break;
             case "layerSet": ok = layerSet(o); break;
             case "undo": ok = undo(); break;
@@ -222,12 +234,12 @@ final class PDoc {
         Step s = new Step();
         s.struct = true;
         s.bl = new ArrayList<>(layers);
-        s.bw = w; s.bh = h; s.bc = counter;
+        s.bw = w; s.bh = h; s.bc = counter; s.bm = mode;
         int l = o.optInt("l", -1), n = layers.size();
         switch (o.optString("op")) {
             case "layerAdd": {
                 int at = Math.max(0, Math.min(n, o.optInt("at", n)));
-                layers.add(at, new Layer("Capa " + counter++, new int[w * h]));
+                layers.add(at, new Layer((mode == 1 ? "Piso " : "Capa ") + counter++, new int[w * h]));
                 break;
             }
             case "layerDel":
@@ -262,17 +274,19 @@ final class PDoc {
                 break;
             }
             case "new": {
-                int nw = Math.max(1, Math.min(MAX, o.optInt("w", 32))), nh = Math.max(1, Math.min(MAX, o.optInt("h", 32)));
-                w = nw; h = nh;
+                int m = o.optInt("m", mode) == 1 ? 1 : 0, lim = m == 1 ? MAX3 : MAX;
+                int nw = Math.max(1, Math.min(lim, o.optInt("w", 32))), nh = Math.max(1, Math.min(lim, o.optInt("h", 32)));
+                int nd = m == 1 ? Math.max(1, Math.min(MAX3, o.optInt("d", 16))) : 1;
+                w = nw; h = nh; mode = m;
                 layers.clear();
-                layers.add(new Layer("Capa 1", new int[w * h]));
-                counter = 2;
+                for (int i = 0; i < nd; i++) layers.add(new Layer((m == 1 ? "Piso " : "Capa ") + (i + 1), new int[w * h]));
+                counter = nd + 1;
                 break;
             }
             case "load": {
                 PDoc t = parse(o.optJSONObject("doc"));
                 if (t == null) return false;
-                w = t.w; h = t.h; counter = t.counter;
+                w = t.w; h = t.h; counter = t.counter; mode = t.mode;
                 layers.clear();
                 layers.addAll(t.layers);
                 break;
@@ -281,7 +295,7 @@ final class PDoc {
                 return false;
         }
         s.al = new ArrayList<>(layers);
-        s.aw = w; s.ah = h; s.ac = counter;
+        s.aw = w; s.ah = h; s.ac = counter; s.am = mode;
         push(s);
         sver++;
         return true;
@@ -293,7 +307,7 @@ final class PDoc {
         if (s.struct) {
             layers.clear();
             layers.addAll(s.bl);
-            w = s.bw; h = s.bh; counter = s.bc;
+            w = s.bw; h = s.bh; counter = s.bc; mode = s.bm;
             sver++;
         } else {
             for (int k = s.idx.n - 1; k >= 0; k--) s.layer.px[s.idx.a[k]] = s.before.a[k];
@@ -308,7 +322,7 @@ final class PDoc {
         if (s.struct) {
             layers.clear();
             layers.addAll(s.al);
-            w = s.aw; h = s.ah; counter = s.ac;
+            w = s.aw; h = s.ah; counter = s.ac; mode = s.am;
             sver++;
         } else {
             for (int k = 0; k < s.idx.n; k++) s.layer.px[s.idx.a[k]] = s.after.a[k];
@@ -353,11 +367,37 @@ final class PDoc {
         }
     }
 
+    /**
+     * Modo 3D, la mesa: el piso l con el piso de abajo como guía tenue (30 %), para calzar lo que se construye encima.
+     */
+    void composeSlice(int[] out, int l, int moveL, int dx, int dy) {
+        Arrays.fill(out, 0);
+        Layer B = layer(l - 1), L = layer(l);
+        if (B != null)
+            for (int k = 0; k < out.length; k++) {
+                int c = B.px[k], a = c >>> 24;
+                if (a != 0) out[k] = ((a * 77 / 255) << 24) | (c & 0xFFFFFF);
+            }
+        if (L == null) return;
+        boolean mv = l == moveL && (dx != 0 || dy != 0);
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) {
+                int s;
+                if (mv) {
+                    int sx = x - dx, sy = y - dy;
+                    s = sx >= 0 && sy >= 0 && sx < w && sy < h ? L.px[sy * w + sx] : 0;
+                } else s = L.px[y * w + x];
+                if ((s >>> 24) == 0) continue;
+                int k = y * w + x;
+                out[k] = (s >>> 24) == 255 ? s : over(out[k], s, 255);
+            }
+    }
+
     // ---------------------------------------------------------------- guardar
     JSONObject toJson() {
         JSONObject o = new JSONObject();
         try {
-            o.put("app", "pixi-duo").put("w", w).put("h", h).put("n", counter);
+            o.put("app", "pixi-duo").put("w", w).put("h", h).put("n", counter).put("m", mode);
             JSONArray a = new JSONArray();
             for (Layer L : layers) {
                 JSONObject j = new JSONObject();
@@ -373,7 +413,7 @@ final class PDoc {
     boolean load(JSONObject d) {
         PDoc t = parse(d);
         if (t == null) return false;
-        w = t.w; h = t.h; counter = t.counter;
+        w = t.w; h = t.h; counter = t.counter; mode = t.mode;
         layers.clear();
         layers.addAll(t.layers);
         undo.clear();
@@ -390,6 +430,7 @@ final class PDoc {
         if (w < 1 || h < 1 || w > MAX || h > MAX || a == null || a.length() == 0) return null;
         PDoc t = new PDoc();
         t.w = w; t.h = h;
+        t.mode = d.optInt("m", 0) == 1 ? 1 : 0;
         t.layers.clear();
         for (int i = 0; i < a.length(); i++) {
             JSONObject j = a.optJSONObject(i);

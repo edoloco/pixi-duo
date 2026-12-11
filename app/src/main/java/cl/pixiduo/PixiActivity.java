@@ -59,8 +59,20 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
     /** Pantalla de Pixi Duo a la vista (el servicio lo mira antes de traer la mesa al frente). */
     static volatile boolean visible;
     private boolean stageShown, keepStage, connected, hadAutosave;
-    /** Principal: dibujo nuevo pedido antes de conectarse con la mesa. */
-    private JSONObject pendingNew;
+    /** Principal: mensaje (dibujo nuevo o cambio de modo) pedido antes de conectarse con la mesa. */
+    private JSONObject pendingMsg;
+    /** Modo 3D: vistas del modelo de cubitos y lo que solo se muestra en un modo. */
+    private VoxelView voxel, miniVox;
+    private final ArrayList<View> only3d = new ArrayList<>();
+    private final ArrayList<TextView> hideBtns = new ArrayList<>();
+    private TextView layersTitle, floorLabel;
+    private boolean hideAbove;
+    private int shownMode = -1;
+    private final VoxelView.Source vsrc = new VoxelView.Source() {
+        @Override public PDoc doc() { return doc; }
+        @Override public int floor() { return st.layer; }
+        @Override public boolean hideAbove() { return hideAbove; }
+    };
 
     private FrameLayout root;
     private CanvasView canvas;
@@ -312,6 +324,24 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
         undoBtn.setTextSize(24);
         redoBtn.setTextSize(24);
         for (TextView t : new TextView[]{undoBtn, redoBtn, fitB, gridBtn}) bar.addView(t, lp(dp(50), dp(50), 0, dp(3), 0, dp(3)));
+        // modo 3D: cambiar de piso aquí mismo
+        LinearLayout fb = new LinearLayout(this);
+        fb.setOrientation(LinearLayout.VERTICAL);
+        fb.setGravity(Gravity.CENTER_HORIZONTAL);
+        TextView up = Ui.sym(this, "▲", "Piso de arriba", () -> setFloor(st.layer + 1));
+        TextView down = Ui.sym(this, "▼", "Piso de abajo", () -> setFloor(st.layer - 1));
+        TextView copy = Ui.sym(this, "⇡", "Copiar aquí el piso de abajo", () -> {
+            if (st.layer == 0) Ui.toast(this, "Es el piso de abajo");
+            else request(op("copyBelow", "l", st.layer));
+        });
+        floorLabel = Ui.label(this, "", 11, Ui.INK);
+        floorLabel.setGravity(Gravity.CENTER);
+        fb.addView(up, lp(dp(50), dp(44), 0, dp(10), 0, 0));
+        fb.addView(floorLabel, lp(dp(50), -2, 0, dp(2), 0, dp(2)));
+        fb.addView(down, lp(dp(50), dp(44), 0, 0, 0, dp(3)));
+        fb.addView(copy, lp(dp(50), dp(40), 0, dp(3), 0, 0));
+        bar.addView(fb);
+        only3d.add(fb);
         FrameLayout.LayoutParams bl = new FrameLayout.LayoutParams(-2, -2, Gravity.END | Gravity.CENTER_VERTICAL);
         bl.setMargins(0, 0, dp(6), 0);
         f.addView(bar, bl);
@@ -421,8 +451,45 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
             prefs.edit().putInt("bg", preview.bg).apply();
             preview.invalidate();
         });
-        box.addView(preview, new LinearLayout.LayoutParams(-1, 0, 1));
+        voxel = new VoxelView(this, vsrc);
+        voxel.showInfo = true;
+        voxel.bg = prefs.getInt("bg3", 0);
+        FrameLayout fr = new FrameLayout(this);
+        fr.addView(preview, new FrameLayout.LayoutParams(-1, -1));
+        fr.addView(voxel, new FrameLayout.LayoutParams(-1, -1));
+        box.addView(fr, new LinearLayout.LayoutParams(-1, 0, 1));
+        box.addView(viewButtons(voxel, true), lp(-1, dp(34), 0, dp(4), 0, dp(2)));
         return box;
+    }
+
+    /** Botones de la vista 3D: ángulos, fondo y ocultar los pisos de arriba. */
+    private View viewButtons(final VoxelView v, boolean words) {
+        LinearLayout r = new LinearLayout(this);
+        Object[][] b = {
+                {words ? "◇ Iso" : "◇", "Vista isométrica", (Runnable) () -> v.view(Voxels.ISO_YAW, Voxels.ISO_PITCH)},
+                {words ? "Frente" : "▣", "De frente", (Runnable) () -> v.view(0, 0)},
+                {words ? "Lado" : "◨", "De lado", (Runnable) () -> v.view((float) (Math.PI / 2), 0)},
+                {words ? "Arriba" : "⬒", "Desde arriba", (Runnable) () -> v.view(0, 1.5708f)},
+                {words ? "Fondo" : "◐", "Cambiar el fondo", (Runnable) () -> {
+                    v.bg = (v.bg + 1) % VoxelView.BGS.length;
+                    prefs.edit().putInt("bg3", v.bg).apply();
+                    v.invalidate();
+                }}};
+        for (int i = 0; i < b.length; i++) {
+            TextView t = Ui.sym(this, (String) b[i][0], (String) b[i][1], (Runnable) b[i][2]);
+            t.setTextSize(words ? 12 : 14);
+            r.addView(t, i == 0 ? weighted(-1) : weightedM(-1, dp(4)));
+        }
+        TextView h = Ui.sym(this, words ? "Ocultar arriba" : "⇞", "Ocultar los pisos de más arriba que el actual", () -> {
+            hideAbove = !hideAbove;
+            refreshAll();
+        });
+        h.setTextSize(words ? 12 : 14);
+        r.addView(h, lp(0, -1, dp(4), 0, 0, 0));
+        ((LinearLayout.LayoutParams) h.getLayoutParams()).weight = words ? 1.8f : 1;
+        hideBtns.add(h);
+        only3d.add(r);
+        return r;
     }
 
     private View buildColors() {
@@ -487,9 +554,16 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
             mini = new PreviewView(this, () -> doc, -1);
             mini.bg = prefs.getInt("bg", 0);
             mini.setOnClickListener(v -> { mini.bg = (mini.bg + 1) % PreviewView.BGS.length; prefs.edit().putInt("bg", mini.bg).apply(); mini.invalidate(); });
-            col.addView(mini, new LinearLayout.LayoutParams(-1, dp(96)));
+            miniVox = new VoxelView(this, vsrc);
+            miniVox.bg = prefs.getInt("bg3", 0);
+            FrameLayout fr = new FrameLayout(this);
+            fr.addView(mini, new FrameLayout.LayoutParams(-1, -1));
+            fr.addView(miniVox, new FrameLayout.LayoutParams(-1, -1));
+            col.addView(fr, new LinearLayout.LayoutParams(-1, dp(120)));
+            col.addView(viewButtons(miniVox, false), lp(-1, dp(30), 0, dp(3), 0, dp(4)));
         }
         TextView t = Ui.label(this, "Capas", 14, Ui.INK);
+        layersTitle = t;
         t.setTypeface(Typeface.DEFAULT_BOLD);
         col.addView(t);
         LinearLayout btns = new LinearLayout(this);
@@ -524,14 +598,45 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
     // ================================================================ refrescar
     private void refreshAll() {
         clampState();
+        refreshMode();
         refreshTools();
         refreshColors();
         refreshLayers();
         refreshStage();
         if (preview != null) preview.invalidate();
         if (mini != null) mini.invalidate();
+        if (voxel != null) voxel.invalidate();
+        if (miniVox != null) miniVox.invalidate();
         if (canvas != null) canvas.invalidate();
         refreshConn();
+    }
+
+    /** Lo que cambia entre pixel art y 3D. */
+    private void refreshMode() {
+        boolean m3 = doc.mode == 1;
+        int on = m3 ? View.VISIBLE : View.GONE, off = m3 ? View.GONE : View.VISIBLE;
+        if (preview != null) preview.setVisibility(off);
+        if (mini != null) mini.setVisibility(off);
+        if (voxel != null) voxel.setVisibility(on);
+        if (miniVox != null) miniVox.setVisibility(on);
+        for (View v : only3d) v.setVisibility(on);
+        for (TextView h : hideBtns) Ui.mark(h, hideAbove, false);
+        if (floorLabel != null) floorLabel.setText("Piso\n" + (st.layer + 1) + "/" + doc.layers.size());
+        if (layersTitle != null) layersTitle.setText(m3 ? "Pisos (arriba primero)" : "Capas");
+        if (shownMode != doc.mode) {
+            shownMode = doc.mode;
+            shownSver = -1;
+            if (canvas != null) canvas.post(canvas::fit);
+        }
+    }
+
+    /** Modo 3D: cambiar el piso que se pinta (desde la mesa o el principal). */
+    private void setFloor(int l) {
+        l = Math.max(0, Math.min(doc.layers.size() - 1, l));
+        if (l == st.layer) return;
+        st.layer = l;
+        if (isEdit()) { refreshAll(); send("pxLayer", "l", l); }
+        else stateChanged();
     }
 
     private void refreshTools() {
@@ -624,7 +729,7 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
             if (st.tool == State.PENCIL || st.tool == State.ERASER || st.tool == State.LINE || st.tool == State.RECT || st.tool == State.OVAL)
                 s += " " + st.size + " px";
             if (st.mirror) s += " · espejo";
-            s += " · " + (L != null ? L.name : "—");
+            s += " · " + (doc.mode == 1 ? "piso " + (st.layer + 1) + " de " + doc.layers.size() : L != null ? L.name : "—");
             if (isEdit() && !connected) s += " · esperando al principal (IP " + Net.localIp() + ")";
             chip.setText(s);
             chip.setCompoundDrawablesRelative(colorChip(st.color), null, null, null);
@@ -711,7 +816,7 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
             case "layerMerge": st.layer = Math.max(0, l - 1); break;
             case "layerMove": st.layer = o.optInt("to", st.layer); break;
             case "new": st.layer = 0; break;
-            case "load": st.layer = doc.layers.size() - 1; break;
+            case "load": st.layer = doc.mode == 1 ? 0 : doc.layers.size() - 1; break;
         }
         clampState();
         if (old != st.layer) stateChanged();
@@ -778,7 +883,7 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
             if (!on) stageShown = false;
             if (on) {
                 stateChanged();
-                if (pendingNew != null) { request(pendingNew); pendingNew = null; }
+                if (pendingMsg != null) { sendRaw(pendingMsg); pendingMsg = null; }
                 if (visible) askStage();
             }
         }
@@ -791,8 +896,20 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
             case "pxOp":
                 if (doc.apply(m)) { afterOp(m); refreshAll(); }
                 break;
-            case "pxFull":
-                if (doc.load(m.optJSONObject("doc"))) { clampState(); stateChanged(); }
+            case "pxFull": {
+                int old = doc.mode;
+                if (doc.load(m.optJSONObject("doc"))) {
+                    if (old != doc.mode) st.layer = 0;
+                    clampState();
+                    stateChanged();
+                }
+                break;
+            }
+            case "pxLayer": // la mesa cambió de piso
+                if (isView()) { st.layer = m.optInt("l", st.layer); clampState(); stateChanged(); }
+                break;
+            case "pxMode": // el principal cambia entre pixel art y 3D (la mesa guarda cada uno aparte)
+                if (isEdit()) switchMode(m.optInt("m"), m.optJSONObject("op"));
                 break;
             case "pxVis":
                 stageShown = m.optBoolean("on");
@@ -830,32 +947,67 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
     private static final String[] SIZE_NOTES = {"ícono", "clásico", "", "personaje", "", "detallado", "", "grande",
             "muy grande", "Game Boy", "Super NES", "16:9"};
 
+    private static final int[] CUBES = {8, 16, 24, 32, 48, 64};
+    private static final String[] CUBE_NOTES = {"chiquito", "un bloque", "", "detallado", "", "grande"};
+
+    /** Al iniciar y en ☰ › Dibujo nuevo: seguir con lo que había, o elegir tamaño de pixel art o de 3D. */
     private void newDialog(boolean atStart) {
         if (isFinishing()) return;
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(16), dp(8), dp(16), 0);
         final AlertDialog[] dlg = new AlertDialog[1];
-        boolean canContinue = atStart && (isView() || hadAutosave);
-        if (canContinue) {
-            TextView cont = Ui.sym(this, isView() ? "Seguir con el dibujo de la mesa" : "Seguir con el dibujo anterior",
-                    "Abrir lo que quedó guardado", () -> dlg[0].dismiss());
-            cont.setTextSize(14);
-            Ui.mark(cont, true, false);
-            box.addView(cont, lp(-1, dp(42), 0, 0, 0, dp(8)));
+        boolean known = !isView() || connected;
+        if (atStart && (isView() || hadAutosave)) {
+            LinearLayout cr = new LinearLayout(this);
+            TextView c2 = Ui.sym(this, "Seguir con el pixel art", "Abrir el dibujo guardado", () -> { dlg[0].dismiss(); goMode(0, null); });
+            TextView c3 = Ui.sym(this, "Seguir con el 3D", "Abrir el modelo de cubitos guardado", () -> { dlg[0].dismiss(); goMode(1, null); });
+            c2.setTextSize(13);
+            c3.setTextSize(13);
+            Ui.mark(c2, known && doc.mode == 0, false);
+            Ui.mark(c3, known && doc.mode == 1, false);
+            cr.addView(c2, weighted(dp(42)));
+            cr.addView(c3, weightedM(dp(42), dp(6)));
+            box.addView(cr, lp(-1, -2, 0, 0, 0, dp(10)));
         }
-        box.addView(Ui.label(this, "Resoluciones típicas", 13, 0xFF555555));
+        // pestañas: pixel art (lo principal) | 3D (modo aparte)
+        LinearLayout tabs = new LinearLayout(this);
+        final TextView t2 = Ui.sym(this, "Pixel art", "Dibujo plano de píxeles", null);
+        final TextView t3 = Ui.sym(this, "3D (cubitos)", "Modelo de cubitos, piso por piso", null);
+        t2.setTextSize(14);
+        t3.setTextSize(14);
+        tabs.addView(t2, weighted(dp(38)));
+        tabs.addView(t3, weightedM(dp(38), dp(6)));
+        box.addView(tabs);
+        final LinearLayout p2 = new LinearLayout(this), p3 = new LinearLayout(this);
+        p2.setOrientation(LinearLayout.VERTICAL);
+        p3.setOrientation(LinearLayout.VERTICAL);
+        box.addView(p2);
+        box.addView(p3);
+        final Runnable[] show = new Runnable[1];
+        final int[] tab = {known ? doc.mode : prefs.getInt("tab", 0)};
+        show[0] = () -> {
+            Ui.mark(t2, tab[0] == 0, false);
+            Ui.mark(t3, tab[0] == 1, false);
+            p2.setVisibility(tab[0] == 0 ? View.VISIBLE : View.GONE);
+            p3.setVisibility(tab[0] == 1 ? View.VISIBLE : View.GONE);
+        };
+        t2.setOnClickListener(v -> { tab[0] = 0; prefs.edit().putInt("tab", 0).apply(); show[0].run(); });
+        t3.setOnClickListener(v -> { tab[0] = 1; prefs.edit().putInt("tab", 1).apply(); show[0].run(); });
+
+        // ---- pixel art
+        p2.addView(Ui.label(this, "Resoluciones típicas", 13, 0xFF555555), lp(-2, -2, 0, dp(10), 0, 0));
         LinearLayout row = null;
         for (int i = 0; i < SIZES.length; i++) {
-            if (i % 4 == 0) { row = new LinearLayout(this); box.addView(row, lp(-1, -2, 0, dp(6), 0, 0)); }
+            if (i % 4 == 0) { row = new LinearLayout(this); p2.addView(row, lp(-1, -2, 0, dp(6), 0, 0)); }
             final int w = SIZES[i][0], h = SIZES[i][1];
             TextView b = Ui.sym(this, w + "×" + h + (SIZE_NOTES[i].isEmpty() ? "" : "\n" + SIZE_NOTES[i]), w + " × " + h + " píxeles",
-                    () -> { dlg[0].dismiss(); createNew(w, h); });
+                    () -> { dlg[0].dismiss(); createNew(w, h, 1, 0, 0); });
             b.setTextSize(13);
             b.setPadding(0, dp(4), 0, dp(4));
             row.addView(b, i % 4 == 0 ? weighted(dp(52)) : weightedM(dp(52), dp(6)));
         }
-        box.addView(Ui.label(this, "Personalizada (1 a " + PDoc.MAX + " px)", 13, 0xFF555555), lp(-2, -2, 0, dp(12), 0, 0));
+        p2.addView(Ui.label(this, "Personalizada (1 a " + PDoc.MAX + " px)", 13, 0xFF555555), lp(-2, -2, 0, dp(12), 0, 0));
         LinearLayout cr = new LinearLayout(this);
         cr.setGravity(Gravity.CENTER_VERTICAL);
         final EditText ew = number("Ancho", prefs.getInt("cw", 40)), eh = number("Alto", prefs.getInt("ch", 30));
@@ -867,12 +1019,63 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
             if (w < 1 || h < 1 || w > PDoc.MAX || h > PDoc.MAX) { Ui.toast(this, "Usa entre 1 y " + PDoc.MAX + " píxeles"); return; }
             prefs.edit().putInt("cw", w).putInt("ch", h).apply();
             dlg[0].dismiss();
-            createNew(w, h);
+            createNew(w, h, 1, 0, 0);
         });
         mk.setTextSize(14);
         cr.addView(mk, lp(0, dp(40), dp(10), 0, 0, 0));
         ((LinearLayout.LayoutParams) mk.getLayoutParams()).weight = 1;
-        box.addView(cr, lp(-1, -2, 0, dp(4), 0, dp(8)));
+        p2.addView(cr, lp(-1, -2, 0, dp(4), 0, dp(8)));
+
+        // ---- 3D
+        p3.addView(Ui.label(this, "Modelo de cubitos que se pinta piso por piso en la mesa (como en Taller de Mods)", 12, 0xFF777777),
+                lp(-2, -2, 0, dp(10), 0, 0));
+        p3.addView(Ui.label(this, "Empezar con", 13, 0xFF555555), lp(-2, -2, 0, dp(8), 0, 0));
+        final int[] tpl = {0};
+        final TextView[] tb = new TextView[Voxels.TEMPLATES.length];
+        LinearLayout tr = new LinearLayout(this);
+        for (int i = 0; i < tb.length; i++) {
+            final int k = i;
+            tb[i] = Ui.sym(this, Voxels.TEMPLATES[i], "Plantilla: " + Voxels.TEMPLATES[i], null);
+            tb[i].setTextSize(12);
+            tb[i].setOnClickListener(v -> { tpl[0] = k; for (int j = 0; j < tb.length; j++) Ui.mark(tb[j], j == k, false); });
+            Ui.mark(tb[i], i == 0, false);
+            tr.addView(tb[i], i == 0 ? weighted(dp(34)) : weightedM(dp(34), dp(4)));
+        }
+        p3.addView(tr, lp(-1, -2, 0, dp(4), 0, 0));
+        p3.addView(Ui.label(this, "Tamaños (ancho × fondo × alto)", 13, 0xFF555555), lp(-2, -2, 0, dp(10), 0, 0));
+        LinearLayout r3 = new LinearLayout(this);
+        for (int i = 0; i < CUBES.length; i++) {
+            final int n = CUBES[i];
+            TextView b = Ui.sym(this, n + "³" + (CUBE_NOTES[i].isEmpty() ? "" : "\n" + CUBE_NOTES[i]), n + " × " + n + " × " + n + " cubitos",
+                    () -> { dlg[0].dismiss(); createNew(n, n, n, 1, tpl[0]); });
+            b.setTextSize(13);
+            b.setPadding(0, dp(4), 0, dp(4));
+            r3.addView(b, i == 0 ? weighted(dp(52)) : weightedM(dp(52), dp(5)));
+        }
+        p3.addView(r3, lp(-1, -2, 0, dp(6), 0, 0));
+        p3.addView(Ui.label(this, "Personalizado (1 a " + PDoc.MAX3 + " por lado)", 13, 0xFF555555), lp(-2, -2, 0, dp(12), 0, 0));
+        LinearLayout c3r = new LinearLayout(this);
+        c3r.setGravity(Gravity.CENTER_VERTICAL);
+        final EditText vw = number("Ancho", prefs.getInt("vw", 16)), vd = number("Fondo", prefs.getInt("vd", 16)),
+                vh = number("Alto", prefs.getInt("vh", 24));
+        c3r.addView(vw, new LinearLayout.LayoutParams(dp(62), -2));
+        c3r.addView(Ui.label(this, "×", 16, Ui.INK));
+        c3r.addView(vd, new LinearLayout.LayoutParams(dp(62), -2));
+        c3r.addView(Ui.label(this, "×", 16, Ui.INK));
+        c3r.addView(vh, new LinearLayout.LayoutParams(dp(62), -2));
+        TextView mk3 = Ui.sym(this, "Crear", "Crear con este tamaño", () -> {
+            int w = parse(vw), d = parse(vd), h = parse(vh), M = PDoc.MAX3;
+            if (w < 1 || d < 1 || h < 1 || w > M || d > M || h > M) { Ui.toast(this, "Usa entre 1 y " + M + " por lado"); return; }
+            prefs.edit().putInt("vw", w).putInt("vd", d).putInt("vh", h).apply();
+            dlg[0].dismiss();
+            createNew(w, d, h, 1, tpl[0]);
+        });
+        mk3.setTextSize(14);
+        c3r.addView(mk3, lp(0, dp(40), dp(8), 0, 0, 0));
+        ((LinearLayout.LayoutParams) mk3.getLayoutParams()).weight = 1;
+        p3.addView(c3r, lp(-1, -2, 0, dp(4), 0, dp(8)));
+        show[0].run();
+
         AlertDialog.Builder b = new AlertDialog.Builder(this, android.R.style.Theme_Material_Light_Dialog_Alert)
                 .setTitle(atStart ? "Pixi Duo · ¿qué tamaño?" : "Dibujo nuevo").setView(scrollable(box));
         if (!atStart) b.setNegativeButton("Cancelar", null);
@@ -892,15 +1095,57 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
         try { return Integer.parseInt(e.getText().toString().trim()); } catch (Exception x) { return -1; }
     }
 
-    private void createNew(int w, int h) {
-        JSONObject o = op("new", "w", w, "h", h);
-        if (isView() && !connected) {
-            pendingNew = o;
-            Ui.toast(this, "El dibujo de " + w + "×" + h + " se crea al conectar con la mesa");
-            return;
+    /** Dibujo nuevo: w × h (en 3D, h = fondo y d = alto) en el modo m; en 3D puede partir de una plantilla. */
+    private void createNew(int w, int h, int d, int m, int tpl) {
+        JSONObject o = null;
+        if (m == 1 && tpl > 0) {
+            try { o = op("load", "doc", Voxels.template(tpl, w, h, d)); } catch (Exception ignored) { }
         }
-        request(o);
+        if (o == null) o = op("new", "w", w, "h", h, "d", d, "m", m);
+        if (isView() && !connected)
+            Ui.toast(this, "El dibujo de " + w + "×" + h + (m == 1 ? "×" + d : "") + " se crea al conectar con la mesa");
+        goMode(m, o);
+    }
+
+    /** Pasar a pixel art (0) o 3D (1) y, si viene, aplicar la orden o (dibujo nuevo o plantilla). */
+    private void goMode(int m, JSONObject o) {
+        if (!isView()) { switchMode(m, o); return; }
+        JSONObject msg = new JSONObject();
+        try { msg.put("t", "pxMode").put("m", m); if (o != null) msg.put("op", o); } catch (JSONException ignored) { }
+        if (!connected) { pendingMsg = msg; return; }
+        if (m == doc.mode) { if (o != null) request(o); return; }
+        sendRaw(msg);
+    }
+
+    /**
+     * Mesa y solo (dueños del documento): cada modo se guarda en su propio archivo, así el pixel art no se pierde
+     * al trabajar en 3D. Al cambiar, el principal recibe el documento entero (las dos pilas de deshacer quedan vacías
+     * e iguales) y después la orden o, como cualquier otra.
+     */
+    private void switchMode(int m, JSONObject o) {
+        m = m == 1 ? 1 : 0;
+        if (m != doc.mode) {
+            ui.removeCallbacks(saveR);
+            writeAutosave();
+            if (!loadFile(m)) doc.load(blank(m));
+            prefs.edit().putInt("mode", m).apply();
+            st.layer = 0;
+            if (isEdit()) {
+                JSONObject f = new JSONObject();
+                try { f.put("t", "pxFull"); f.put("doc", doc.toJson()); } catch (JSONException ignored) { }
+                sendRaw(f);
+            }
+        }
+        if (o != null) submit(o);
+        else refreshAll();
         if (canvas != null) ui.post(canvas::fit);
+    }
+
+    /** Documento vacío de cada modo: 32 × 32 en pixel art, 16 × 16 × 16 en 3D. */
+    private static JSONObject blank(int m) {
+        PDoc t = new PDoc();
+        t.apply(op("new", "w", m == 1 ? 16 : 32, "h", m == 1 ? 16 : 32, "d", 16, "m", m));
+        return t.toJson();
     }
 
     // ================================================================ colores
@@ -1099,26 +1344,27 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
     private void layerMenu(final int i) {
         PDoc.Layer L = doc.layer(i);
         if (L == null) return;
-        String[] items = {"Renombrar…", "Opacidad…", "Duplicar", "Combinar con la de abajo", "Limpiar (dejarla vacía)",
-                "Voltear horizontal", "Voltear vertical", L.vis ? "Ocultar" : "Mostrar", "Eliminar"};
+        final boolean m3 = doc.mode == 1;
+        ArrayList<String> items = new ArrayList<>();
+        final ArrayList<Runnable> acts = new ArrayList<>();
+        items.add("Renombrar…"); acts.add(() -> rename(i));
+        items.add("Opacidad…"); acts.add(() -> opacity(i));
+        items.add("Duplicar"); acts.add(() -> request(op("layerDup", "l", i)));
+        if (m3) {
+            items.add("Copiar aquí el piso de abajo");
+            acts.add(() -> { if (i == 0) Ui.toast(this, "Es el piso de abajo"); else request(op("copyBelow", "l", i)); });
+        }
+        items.add(m3 ? "Combinar con el piso de abajo" : "Combinar con la de abajo");
+        acts.add(() -> { if (i == 0) Ui.toast(this, m3 ? "Es el piso de abajo" : "Es la capa de más abajo"); else request(op("layerMerge", "l", i)); });
+        items.add("Limpiar (dejarl" + (m3 ? "o" : "a") + " vací" + (m3 ? "o" : "a") + ")"); acts.add(() -> request(op("clear", "l", i)));
+        items.add("Voltear horizontal"); acts.add(() -> request(op("flip", "l", i, "v", 0)));
+        items.add(m3 ? "Voltear de adelante hacia atrás" : "Voltear vertical"); acts.add(() -> request(op("flip", "l", i, "v", 1)));
+        items.add(L.vis ? "Ocultar" : "Mostrar"); acts.add(() -> request(op("layerSet", "l", i, "vis", !L.vis)));
+        items.add("Eliminar"); acts.add(this::deleteLayer);
         new AlertDialog.Builder(this, android.R.style.Theme_Material_Light_Dialog_Alert)
                 .setTitle(L.name)
-                .setItems(items, (d, w) -> {
-                    switch (w) {
-                        case 0: rename(i); break;
-                        case 1: opacity(i); break;
-                        case 2: request(op("layerDup", "l", i)); break;
-                        case 3:
-                            if (i == 0) Ui.toast(this, "Es la capa de más abajo");
-                            else request(op("layerMerge", "l", i));
-                            break;
-                        case 4: request(op("clear", "l", i)); break;
-                        case 5: request(op("flip", "l", i, "v", 0)); break;
-                        case 6: request(op("flip", "l", i, "v", 1)); break;
-                        case 7: request(op("layerSet", "l", i, "vis", !L.vis)); break;
-                        case 8: deleteLayer(); break;
-                    }
-                }).show();
+                .setItems(items.toArray(new String[0]), (d, w) -> acts.get(w).run())
+                .show();
     }
 
     private void rename(final int i) {
@@ -1165,41 +1411,47 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
     }
 
     // ================================================================ menú
-    private static final int REQ_SAVE = 41, REQ_OPEN = 42;
+    private static final int REQ_SAVE = 41, REQ_OPEN = 42, REQ_VOX = 43;
 
     private void menu() {
-        String[] items = {"Dibujo nuevo…", "Exportar PNG…", "Guardar proyecto (.pixi)…", "Abrir proyecto o imagen…",
-                "Conexión", "Cambiar el papel de este teléfono", "Buscar actualización", "Permisos para la mesa",
-                "Cerrar Pixi Duo", "Acerca de Pixi Duo"};
+        final boolean m3 = doc.mode == 1;
+        ArrayList<String> items = new ArrayList<>();
+        final ArrayList<Runnable> acts = new ArrayList<>();
+        items.add(m3 ? "Modelo 3D nuevo…" : "Dibujo nuevo…"); acts.add(() -> newDialog(false));
+        items.add(m3 ? "Volver al pixel art" : "Modo 3D (cubitos)"); acts.add(() -> goMode(m3 ? 0 : 1, null));
+        items.add("Exportar PNG…"); acts.add(this::exportDialog);
+        if (m3) { items.add("Exportar .vox (MagicaVoxel)…"); acts.add(this::exportVox); }
+        items.add("Guardar proyecto (.pixi)…");
+        acts.add(() -> {
+            Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE, (m3 ? "modelo-" : "dibujo-") + stamp() + ".pixi");
+            try { startActivityForResult(i, REQ_SAVE); } catch (Exception e) { Ui.toast(this, "No hay selector de archivos"); }
+        });
+        items.add("Abrir proyecto o imagen…");
+        acts.add(() -> {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+            try { startActivityForResult(i, REQ_OPEN); } catch (Exception e) { Ui.toast(this, "No hay selector de archivos"); }
+        });
+        items.add("Conexión"); acts.add(this::connectionDialog);
+        items.add("Cambiar el papel de este teléfono");
+        acts.add(() -> {
+            prefs.edit().remove("role").apply();
+            LinkService.detach(this);
+            LinkService.stop(this);
+            recreate();
+        });
+        items.add("Buscar actualización"); acts.add(() -> Updater.check(this));
+        items.add("Permisos para la mesa"); acts.add(this::permsDialog);
+        items.add("Cerrar Pixi Duo"); acts.add(this::askQuit);
+        items.add("Acerca de Pixi Duo"); acts.add(this::about);
         new AlertDialog.Builder(this, android.R.style.Theme_Material_Light_Dialog_Alert)
-                .setItems(items, (d, w) -> {
-                    switch (w) {
-                        case 0: newDialog(false); break;
-                        case 1: exportDialog(); break;
-                        case 2: {
-                            Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                                    .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE, "dibujo-" + stamp() + ".pixi");
-                            try { startActivityForResult(i, REQ_SAVE); } catch (Exception e) { Ui.toast(this, "No hay selector de archivos"); }
-                            break;
-                        }
-                        case 3: {
-                            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
-                            try { startActivityForResult(i, REQ_OPEN); } catch (Exception e) { Ui.toast(this, "No hay selector de archivos"); }
-                            break;
-                        }
-                        case 4: connectionDialog(); break;
-                        case 5:
-                            prefs.edit().remove("role").apply();
-                            LinkService.detach(this);
-                            LinkService.stop(this);
-                            recreate();
-                            break;
-                        case 6: Updater.check(this); break;
-                        case 7: permsDialog(); break;
-                        case 8: askQuit(); break;
-                        case 9: about(); break;
-                    }
-                }).show();
+                .setItems(items.toArray(new String[0]), (d, w) -> acts.get(w).run()).show();
+    }
+
+    private void exportVox() {
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE, "modelo-" + stamp() + ".vox");
+        try { startActivityForResult(i, REQ_VOX); } catch (Exception e) { Ui.toast(this, "No hay selector de archivos"); }
     }
 
     private static String stamp() {
@@ -1214,6 +1466,12 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
             try {
                 Export.writeProject(this, u, doc);
                 Ui.toast(this, "Proyecto guardado (con sus capas)");
+            } catch (Exception e) { Ui.toast(this, "No se pudo guardar: " + e.getMessage()); }
+        } else if (req == REQ_VOX) {
+            try (java.io.OutputStream o = getContentResolver().openOutputStream(u, "wt")) {
+                if (o == null) throw new Exception("no se pudo abrir el archivo");
+                Voxels.writeVox(o, doc);
+                Ui.toast(this, "Modelo .vox guardado (se abre en MagicaVoxel y otros editores 3D)");
             } catch (Exception e) { Ui.toast(this, "No se pudo guardar: " + e.getMessage()); }
         } else if (req == REQ_OPEN) {
             try {
@@ -1235,6 +1493,7 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
             Ui.toast(this, "Permite guardar imágenes y vuelve a exportar");
             return;
         }
+        if (doc.mode == 1) { export3dDialog(); return; }
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(20), dp(8), dp(20), 0);
@@ -1278,15 +1537,35 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
                 .setNegativeButton("Cancelar", null)
                 .setPositiveButton("Exportar", (d, w) -> {
                     prefs.edit().putInt("scale", chosen[0]).apply();
-                    exportPng(name.getText().toString().trim(), chosen[0], only.isChecked() ? st.layer : -1);
+                    final int sc = chosen[0], ly = only.isChecked() ? st.layer : -1;
+                    exportPng(name.getText().toString().trim(), () -> Export.image(doc, sc, ly));
                 }).show();
     }
 
-    private void exportPng(String name, int scale, int layer) {
+    /** Modo 3D: imagen como se ve (ángulo de la vista 3D), pisos en una tira, o modelo .vox. */
+    private void export3dDialog() {
+        VoxelView v = voxel != null ? voxel : miniVox;
+        final float yaw = v != null ? v.yaw : Voxels.ISO_YAW, pitch = v != null ? v.pitch : Voxels.ISO_PITCH;
+        String[] items = {"Imagen 3D como se ve · 512 px", "Imagen 3D como se ve · 1024 px", "Imagen 3D como se ve · 2048 px",
+                "Pisos en una tira (pixel art ×1)", "Pisos en una tira ×4", "Pisos en una tira ×8", "Modelo .vox (MagicaVoxel)…"};
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Light_Dialog_Alert)
+                .setTitle("Exportar el modelo 3D")
+                .setItems(items, (d, w) -> {
+                    if (w <= 2) {
+                        final int size = w == 0 ? 512 : w == 1 ? 1024 : 2048;
+                        exportPng("pixi3d-" + stamp(), () -> Voxels.render(doc, size, yaw, pitch));
+                    } else if (w <= 5) {
+                        final int sc = w == 3 ? 1 : w == 4 ? 4 : 8;
+                        exportPng("pixi3d-pisos-" + stamp(), () -> Voxels.strip(doc, sc));
+                    } else exportVox();
+                }).show();
+    }
+
+    private void exportPng(String name, java.util.function.Supplier<android.graphics.Bitmap> make) {
         if (name.isEmpty()) name = "pixi-" + stamp();
         name = name.replaceAll("[\\\\/:*?\"<>|]", "_");
         try {
-            android.graphics.Bitmap b = Export.image(doc, scale, layer);
+            android.graphics.Bitmap b = make.get();
             final Uri u = Export.savePng(this, b, name);
             b.recycle();
             new AlertDialog.Builder(this, android.R.style.Theme_Material_Light_Dialog_Alert)
@@ -1369,10 +1648,11 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
 
     private void writeAutosave() {
         final String json = doc.toJson().toString();
-        final File f = new File(getFilesDir(), "actual.json");
+        final File f = fileFor(doc.mode);
+        prefs.edit().putInt("mode", doc.mode).apply();
         new Thread(() -> {
             synchronized (PixiActivity.class) {
-                File tmp = new File(getFilesDir(), "actual.tmp");
+                File tmp = new File(getFilesDir(), f.getName() + ".tmp");
                 try (FileOutputStream o = new FileOutputStream(tmp)) {
                     o.write(json.getBytes(StandardCharsets.UTF_8));
                 } catch (Exception e) { return; }
@@ -1382,15 +1662,24 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
         }, "px-guardar").start();
     }
 
+    /** Pixel art en files/actual.json; 3D en files/actual3d.json. */
+    private File fileFor(int m) { return new File(getFilesDir(), m == 1 ? "actual3d.json" : "actual.json"); }
+
     private void loadAutosave() {
-        File f = new File(getFilesDir(), "actual.json");
-        if (!f.isFile()) return;
+        int m = prefs.getInt("mode", 0);
+        hadAutosave = loadFile(m);
+        if (!hadAutosave && m == 1) doc.load(blank(1));
+    }
+
+    private boolean loadFile(int m) {
+        File f = fileFor(m);
+        if (!f.isFile()) return false;
         try (FileInputStream in = new FileInputStream(f)) {
             byte[] b = new byte[(int) f.length()];
             int n = 0;
             while (n < b.length) { int k = in.read(b, n, b.length - n); if (k < 0) break; n += k; }
-            hadAutosave = doc.load(new JSONObject(new String(b, 0, n, StandardCharsets.UTF_8)));
-        } catch (Exception ignored) { }
+            return doc.load(new JSONObject(new String(b, 0, n, StandardCharsets.UTF_8)));
+        } catch (Exception e) { return false; }
     }
 
     private void saveState() { prefs.edit().putString("state", st.toJson().toString()).apply(); }
