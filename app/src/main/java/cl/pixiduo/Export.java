@@ -157,17 +157,39 @@ final class Export {
             if (PDoc.parse(o) == null) throw new Exception("El archivo no es un dibujo de Pixi Duo");
             return o;
         }
+        if (GifReader.isGif(all)) { // GIF (animado o no): cada cuadro pasa a ser un cuadro de la animación
+            GifReader.Result g = GifReader.read(all, PDoc.MAX, PDoc.MAX_FRAMES, 30_000_000L);
+            JSONObject o = new JSONObject();
+            o.put("w", g.w).put("h", g.h).put("n", 2).put("shrunk", g.shrink);
+            org.json.JSONArray dur = new org.json.JSONArray(), fx = new org.json.JSONArray();
+            for (int f = 0; f < g.frames.size(); f++) {
+                dur.put(g.dur.get(f));
+                if (f > 0) fx.put(PDoc.enc(g.frames.get(f)));
+            }
+            o.put("dur", dur);
+            JSONObject L = new JSONObject();
+            L.put("name", g.frames.size() > 1 ? "Animación" : "Imagen").put("vis", true).put("a", 255).put("px", PDoc.enc(g.frames.get(0)));
+            if (g.frames.size() > 1) L.put("fx", fx);
+            o.put("layers", new org.json.JSONArray().put(L));
+            return o;
+        }
         android.graphics.BitmapFactory.Options op = new android.graphics.BitmapFactory.Options();
         op.inPremultiplied = false;
         Bitmap bm = android.graphics.BitmapFactory.decodeByteArray(all, 0, all.length, op);
         if (bm == null) throw new Exception("No es un .pixi ni una imagen");
-        if (bm.getWidth() > PDoc.MAX || bm.getHeight() > PDoc.MAX)
-            throw new Exception("La imagen es muy grande (máximo " + PDoc.MAX + " × " + PDoc.MAX + " píxeles)");
-        int[] px = new int[bm.getWidth() * bm.getHeight()];
-        bm.getPixels(px, 0, bm.getWidth(), 0, 0, bm.getWidth(), bm.getHeight());
-        for (int k = 0; k < px.length; k++) if ((px[k] >>> 24) == 0) px[k] = 0;
+        int W = bm.getWidth(), H = bm.getHeight();
+        if ((long) W * H > 40_000_000L) throw new Exception("La imagen es demasiado grande");
+        int[] big = new int[W * H];
+        bm.getPixels(big, 0, W, 0, 0, W, H);
+        bm.recycle();
+        // más grande que el máximo: se achica (si era una exportación ampliada, sin perder nada)
+        int k = (int) Math.ceil(Math.max(W, H) / (double) PDoc.MAX), w = Math.max(1, W / k), h = Math.max(1, H / k), off = k / 2;
+        int[] px = new int[w * h];
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) px[y * w + x] = big[Math.min(H - 1, y * k + off) * W + Math.min(W - 1, x * k + off)];
+        for (int i = 0; i < px.length; i++) if ((px[i] >>> 24) == 0) px[i] = 0;
         JSONObject o = new JSONObject();
-        o.put("w", bm.getWidth()).put("h", bm.getHeight()).put("n", 2);
+        o.put("w", w).put("h", h).put("n", 2).put("shrunk", k);
         JSONObject L = new JSONObject();
         L.put("name", "Imagen").put("vis", true).put("a", 255).put("px", PDoc.enc(px));
         o.put("layers", new org.json.JSONArray().put(L));

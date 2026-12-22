@@ -56,6 +56,8 @@ pinta piso por piso en la mesa y en el principal se ve en 3D y se gira con el de
   sistema sin suavizar a un alto en px (Normal, Negrita, Mono, Serif). `raster` da la máscara y el contorno de 1 px.
 - `TimelineStrip` — tira de cuadros del principal (miniatura, número, ms; violeta = actual, rojo = el que suena;
   "+" al final agrega; mantener = menú del cuadro).
+- `GifReader` — lee GIF (animado o no: transparencia, entrelazado, desecho 2 y 3) para reabrir lo exportado; cada
+  cuadro del GIF es un cuadro de la animación. Si pasa de 512 px se achica al abrir.
 - `Gif` — GIF89a en Java puro (paleta común ≤ 255 + transparente, LZW, desecho 2, repetir siempre).
 - `Voxels` — modo 3D: dibuja el modelo girado (proyección paralela, pintor con `Canvas.drawVertices`, solo caras que
   miran a la cámara y no tapadas por un cubito opaco; luz fija por cara), plantillas (`TEMPLATES`: vacío, esfera,
@@ -70,7 +72,8 @@ Lápiz, Borrador, Cubo de pintura (contiguo, color exacto), Cuentagotas (toma lo
 **Texto** (al elegirlo se abre el diálogo: texto de varias líneas, letra, alto, tamaño de píxel ×1–×4, contorno sin /
 negro / blanco / otro, con vista previa; en la mesa el texto sigue al dedo centrado y queda donde se suelta: dos
 órdenes `paint` con el mismo `g` = contorno y letras en un solo deshacer).
-Opciones: tamaño 1–4 px, **Espejo** (repite al otro lado, eje vertical), **Mezclar** (un color translúcido se mezcla
+Opciones: tamaño 1–32 px (− número + ; tocar el número abre la lista; atajos 1 · 3 · 8 · 16), pincel **cuadrado o
+redondo** (`st.round`, desde 3 px), **Espejo** (repite al otro lado, eje vertical), **Mezclar** (un color translúcido se mezcla
 con lo que hay; apagado lo reemplaza, así se pueden pintar píxeles translúcidos), **Relleno** (rect./óvalo).
 
 ## Modo 3D (cubitos)
@@ -90,6 +93,14 @@ con lo que hay; apagado lo reemplaza, así se pueden pintar píxeles translúcid
 - Exportar en 3D: imagen como se ve (512/1024/2048 px, fondo transparente, con el ángulo de la vista 3D), pisos en
   una tira (×1/×4/×8) y `.vox`. `.pixi` guarda el modo (`"m":1`).
 
+## Volver al tamaño original (quitar ampliación)
+
+- Al exportar ×2…×32 cada píxel queda como un bloque. Al **abrir** un PNG o GIF, si mide más de 512 px se achica
+  (`shrunk` en el JSON); y si `PDoc.detectScale()` encuentra que todo son bloques de k × k (en todas las capas y
+  cuadros), pregunta si volver al tamaño original → orden `shrink {k}` (se puede deshacer).
+- ☰ › Quitar ampliación (achicar)…: lo mismo sobre el dibujo abierto, más ÷2 ÷3 ÷4 ÷8 a mano (toma el píxel del
+  centro de cada bloque: sirve aunque la imagen haya pasado por WhatsApp). Solo pixel art.
+
 ## Animación (pixel art)
 
 - Cada capa tiene un dibujo por cuadro; todo lo que se pinta va al cuadro `st.frame` (las órdenes llevan `f`).
@@ -108,7 +119,7 @@ con lo que hay; apagado lo reemplaza, así se pueden pintar píxeles translúcid
   principal aplica las mismas órdenes en el mismo orden (misma pila de deshacer).
 - El principal **pide** órdenes: `{t:"pxReq", op:{…}}`. Al conectarse, el extendido manda `pxFull {doc}` y el
   principal su `pxState`. Si el principal eligió un tamaño antes de conectarse, lo pide al conectar (`pendingNew`).
-- `pxState {tool,c,sz,l,f,on,mi,bl,fs,tx,tf,ts,tst,tk,to}` (f = cuadro, on = papel cebolla, t* = texto); `pxPick {c}` (cuentagotas de la mesa → principal); `pxSel {l?,f?,on?}` (la mesa
+- `pxState {tool,c,sz,rd,l,f,on,mi,bl,fs,tx,tf,ts,tst,tk,to}` (f = cuadro, on = papel cebolla, t* = texto); `pxPick {c}` (cuentagotas de la mesa → principal); `pxSel {l?,f?,on?}` (la mesa
   cambió de piso, de cuadro o el papel cebolla; `pxLayer` queda por compatibilidad); `pxMode {m, op?}` (principal → mesa: cambiar de modo).
 - Mesa visible: `pxShow`, `pxHide`, `pxVis {on}` (con reintentos y aviso a pantalla completa, como DUAL Motion).
 - `pxQuit` cierra los dos; `pxUpdate` / `pxMsg` actualizan los dos teléfonos.
@@ -119,7 +130,7 @@ Todas las de píxeles llevan `f` (cuadro). `paint {l,f,c,b,p:[índices],g}` (un 
 y no repite píxeles del mismo trazo), `fill {l,x,y,c,b}`, `shift {l,dx,dy}`, `clear {l}`, `flip {l,v}`,
 `layerAdd {at}`, `layerDel {l}`, `layerMove {l,to}`, `layerDup {l}`, `layerMerge {l}` (con la de abajo),
 `layerSet {l,name?,vis?,a?}` (no entra al deshacer), `frameAdd {at,src?}`, `frameDel {f}`, `frameMove {f,to}`,
-`frameDur {f,ms}` / `{all:true,ms}`, `new {w,h,d?,m?}`, `load {doc}`, `copyBelow {l}`, `undo`, `redo`.
+`frameDur {f,ms}` / `{all:true,ms}`, `shrink {k}`, `new {w,h,d?,m?}`, `load {doc}`, `copyBelow {l}`, `undo`, `redo`.
 Deshacer de píxeles guarda solo lo que cambió; el de capas guarda la lista de capas antes y después (las capas que
 cambian son objetos nuevos).
 

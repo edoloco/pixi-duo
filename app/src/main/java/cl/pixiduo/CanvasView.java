@@ -434,8 +434,12 @@ final class CanvasView extends View {
     /** Pincel cuadrado de st.size px (y su reflejo si hay espejo). seen evita pintar dos veces lo mismo. */
     private static void stamp(PDoc doc, State st, int x, int y, Cells out, boolean[] seen) {
         int lo = -(st.size - 1) / 2, hi = st.size / 2;
+        // redondo: un círculo de píxeles (desde 3 px; con 1 y 2 es igual al cuadrado)
+        boolean round = st.round && st.size >= 3;
+        float c = (lo + hi) / 2f, r = st.size / 2f - 0.3f, r2 = r * r;
         for (int j = lo; j <= hi; j++)
             for (int i = lo; i <= hi; i++) {
+                if (round && (i - c) * (i - c) + (j - c) * (j - c) > r2) continue;
                 put(doc, x + i, y + j, out, seen);
                 if (st.mirror) put(doc, doc.w - 1 - (x + i), y + j, out, seen);
             }

@@ -22,7 +22,8 @@ import java.util.zip.Inflater;
  * clear {l,f}, flip {l,f,v}, copyBelow {l,f}, layerAdd {at}, layerDel {l}, layerMove {l,to}, layerDup {l},
  * layerMerge {l} (con la de abajo, todos los cuadros), layerSet {l,name?,vis?,a?} (no se deshace),
  * frameAdd {at, src?} (cuadro nuevo vacío, o copia del cuadro src), frameDel {f}, frameMove {f,to},
- * frameDur {f, ms} o {all:true, ms}, new {w,h,d?,m?}, load {doc}, undo, redo.
+ * frameDur {f, ms} o {all:true, ms}, shrink {k} (achicar ÷k: cada bloque k × k pasa a ser un píxel; toma el del
+ * centro), new {w,h,d?,m?}, load {doc}, undo, redo.
  * paint con el mismo g (un trazo; el texto con contorno también) se junta en un solo paso de deshacer.
  *
  * Modo 3D (mode = 1, cubitos): cada capa es un PISO (0 = el piso de abajo), w = ancho (x), h = fondo (filas; la fila
@@ -378,6 +379,26 @@ final class PDoc {
                 if (!any) return false;
                 break;
             }
+            case "shrink": {
+                int k = o.optInt("k", 1);
+                if (mode == 1 || k < 2 || (w / k < 1 && h / k < 1)) return false;
+                int nw = Math.max(1, w / k), nh = Math.max(1, h / k), off = k / 2;
+                for (int i = 0; i < n; i++) {
+                    Layer L = layers.get(i);
+                    ArrayList<int[]> c = new ArrayList<>();
+                    for (int[] a : L.cels) {
+                        int[] np = new int[nw * nh];
+                        for (int y = 0; y < nh; y++)
+                            for (int x = 0; x < nw; x++)
+                                np[y * nw + x] = a[Math.min(h - 1, y * k + off) * w + Math.min(w - 1, x * k + off)];
+                        c.add(np);
+                    }
+                    layers.set(i, L.withCels(c));
+                }
+                w = nw;
+                h = nh;
+                break;
+            }
             case "new": {
                 int m = o.optInt("m", mode) == 1 ? 1 : 0, lim = m == 1 ? MAX3 : MAX;
                 int nw = Math.max(1, Math.min(lim, o.optInt("w", 32))), nh = Math.max(1, Math.min(lim, o.optInt("h", 32)));
@@ -443,6 +464,37 @@ final class PDoc {
         undo.add(s);
         return true;
     }
+
+    /**
+     * ¿El dibujo es una imagen ampliada? Devuelve el mayor k (2 o más) tal que en todas las capas y cuadros cada bloque
+     * de k × k es de un solo color, o 1 si no lo es (o si está vacío). Achicar ÷k entonces no pierde nada.
+     */
+    int detectScale() {
+        int g = gcd(w, h);
+        boolean any = false;
+        for (Layer L : layers) for (int[] a : L.cels) for (int c : a) if ((c >>> 24) != 0) { any = true; break; }
+        if (!any) return 1;
+        for (int k = g; k >= 2; k--) {
+            if (g % k != 0 || w / k < 2 || h / k < 2) continue;
+            if (blocky(k)) return k;
+        }
+        return 1;
+    }
+
+    private boolean blocky(int k) {
+        for (Layer L : layers)
+            for (int[] a : L.cels)
+                for (int by = 0; by < h; by += k)
+                    for (int bx = 0; bx < w; bx += k) {
+                        int c = a[by * w + bx];
+                        for (int y = by; y < by + k; y++)
+                            for (int x = bx; x < bx + k; x++)
+                                if (!same(a[y * w + x], c)) return false;
+                    }
+        return true;
+    }
+
+    private static int gcd(int a, int b) { while (b != 0) { int t = a % b; a = b; b = t; } return a; }
 
     // ---------------------------------------------------------------- mezcla de colores
     /** s sobre d (sin premultiplicar), con la opacidad extra a (0–255). */

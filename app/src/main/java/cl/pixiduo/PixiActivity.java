@@ -89,7 +89,9 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
     private PreviewView preview, mini;
     private TextView connLabel, mesaLabel, chip, hexLabel, alphaLabel, undoBtn, redoBtn, gridBtn;
     private TextView mirrorBtn, blendBtn, fillBtn;
-    private final TextView[] sizeBtns = new TextView[4];
+    private TextView sizeLabel, roundBtn;
+    private final TextView[] quickSize = new TextView[4];
+    private static final int[] QUICK = {1, 3, 8, 16};
     private SeekBar alphaBar;
     private Swatch swatch;
     private Grid paletteGrid, recentGrid;
@@ -446,14 +448,27 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
         TextView sz = Ui.label(this, "Tamaño", 12, 0xFFFFFFFF);
         sz.setPadding(dp(2), dp(8), 0, dp(2));
         in.addView(sz);
+        // − tamaño +  (tocar el número abre todos los tamaños)
         LinearLayout srow = new LinearLayout(this);
-        for (int i = 0; i < 4; i++) {
-            final int s = i + 1;
-            sizeBtns[i] = Ui.sym(this, String.valueOf(s), "Pincel de " + s + " px", () -> { st.size = s; stateChanged(); });
-            sizeBtns[i].setTextSize(13);
-            srow.addView(sizeBtns[i], i == 0 ? weighted(dp(30)) : weightedM(dp(30), dp(3)));
-        }
+        TextView minus = Ui.sym(this, "−", "Pincel más chico", () -> setSize(st.size - 1));
+        TextView plus = Ui.sym(this, "+", "Pincel más grande", () -> setSize(st.size + 1));
+        sizeLabel = Ui.sym(this, "1", "Elegir el tamaño del lápiz y la goma", this::sizeDialog);
+        for (TextView t : new TextView[]{minus, sizeLabel, plus}) { t.setTextSize(14); Ui.mark(t, false, true); }
+        srow.addView(minus, weighted(dp(32)));
+        srow.addView(sizeLabel, weightedM(dp(32), dp(3)));
+        srow.addView(plus, weightedM(dp(32), dp(3)));
         in.addView(srow);
+        LinearLayout qrow = new LinearLayout(this);
+        for (int i = 0; i < QUICK.length; i++) {
+            final int s = QUICK[i];
+            quickSize[i] = Ui.sym(this, String.valueOf(s), "Pincel de " + s + " px", () -> setSize(s));
+            quickSize[i].setTextSize(11);
+            qrow.addView(quickSize[i], i == 0 ? weighted(dp(26)) : weightedM(dp(26), dp(3)));
+        }
+        in.addView(qrow, lp(-1, -2, 0, dp(3), 0, 0));
+        roundBtn = Ui.sym(this, "● Redondo", "Pincel redondo (si no, cuadrado)", () -> { st.round = !st.round; stateChanged(); });
+        roundBtn.setTextSize(12);
+        in.addView(roundBtn, lp(-1, dp(30), 0, dp(4), 0, 0));
 
         mirrorBtn = Ui.sym(this, "◧ Espejo", "Lo que pintas se repite al otro lado", () -> { st.mirror = !st.mirror; stateChanged(); });
         blendBtn = Ui.sym(this, "◑ Mezclar", "Los colores translúcidos se mezclan con lo que hay (si no, lo reemplazan)",
@@ -1049,7 +1064,10 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
     private void refreshTools() {
         if (toolBtns == null) return;
         for (Ui.ToolButton b : toolBtns) b.setOn(b.tool == st.tool);
-        for (int i = 0; i < 4; i++) Ui.mark(sizeBtns[i], st.size == i + 1, true);
+        sizeLabel.setText(String.valueOf(st.size));
+        for (int i = 0; i < QUICK.length; i++) Ui.mark(quickSize[i], st.size == QUICK[i], true);
+        Ui.mark(roundBtn, st.round, true);
+        roundBtn.setText(st.round ? "● Redondo" : "■ Cuadrado");
         Ui.mark(mirrorBtn, st.mirror, true);
         Ui.mark(blendBtn, st.blend, true);
         Ui.mark(fillBtn, st.fillShape, true);
@@ -1242,6 +1260,22 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
             try { m.put("t", "pxState"); } catch (JSONException ignored) { }
             sendRaw(m);
         }
+    }
+
+    private void setSize(int s) {
+        s = Math.max(1, Math.min(State.MAX_SIZE, s));
+        if (s == st.size) return;
+        st.size = s;
+        stateChanged();
+    }
+
+    private void sizeDialog() {
+        final int[] all = {1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32};
+        String[] items = new String[all.length];
+        for (int i = 0; i < all.length; i++) items[i] = all[i] + " px" + (all[i] == st.size ? "  ✓" : "");
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Light_Dialog_Alert)
+                .setTitle("Tamaño del lápiz y la goma")
+                .setItems(items, (d, w) -> setSize(all[w])).show();
     }
 
     private void setTool(int t) {
@@ -1843,6 +1877,7 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
         items.add(m3 ? "Modelo 3D nuevo…" : "Dibujo nuevo…"); acts.add(() -> newDialog(false));
         items.add(m3 ? "Volver al pixel art" : "Modo 3D (cubitos)"); acts.add(() -> goMode(m3 ? 0 : 1, null));
         items.add("Exportar PNG…"); acts.add(this::exportDialog);
+        if (!m3) { items.add("Quitar ampliación (achicar)…"); acts.add(this::shrinkDialog); }
         if (m3) { items.add("Exportar .vox (MagicaVoxel)…"); acts.add(this::exportVox); }
         items.add("Guardar proyecto (.pixi)…");
         acts.add(() -> {
@@ -1869,6 +1904,33 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
         items.add("Acerca de Pixi Duo"); acts.add(this::about);
         new AlertDialog.Builder(this, android.R.style.Theme_Material_Light_Dialog_Alert)
                 .setItems(items.toArray(new String[0]), (d, w) -> acts.get(w).run()).show();
+    }
+
+    /**
+     * Achicar el dibujo: si es pixel art agrandado (cada píxel es un bloque de k × k) lo detecta y vuelve al tamaño
+     * original sin perder nada; también ÷2, ÷3, ÷4, ÷8 a mano (toma el píxel del centro de cada bloque).
+     */
+    private void shrinkDialog() {
+        final int k = doc.detectScale();
+        final ArrayList<Integer> ks = new ArrayList<>();
+        ArrayList<String> items = new ArrayList<>();
+        if (k > 1) {
+            ks.add(k);
+            items.add("Volver al tamaño original: ÷" + k + " → " + (doc.w / k) + " × " + (doc.h / k) + " px (sin pérdida)");
+        }
+        for (int m : new int[]{2, 3, 4, 8}) {
+            if (m == k || doc.w / m < 1 || doc.h / m < 1) continue;
+            boolean exact = k > 1 && k % m == 0;
+            ks.add(m);
+            items.add("÷" + m + " → " + Math.max(1, doc.w / m) + " × " + Math.max(1, doc.h / m) + " px" + (exact ? " (sin pérdida)" : " (puede perder detalle)"));
+        }
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Light_Dialog_Alert)
+                .setTitle(k > 1 ? "Este dibujo está ampliado ×" + k : "Achicar (ahora " + doc.w + " × " + doc.h + " px)")
+                .setItems(items.toArray(new String[0]), (d, w) -> {
+                    request(op("shrink", "k", ks.get(w)));
+                    if (canvas != null) ui.post(canvas::fit);
+                })
+                .setNegativeButton("Cancelar", null).show();
     }
 
     private void exportVox() {
@@ -1899,8 +1961,24 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
         } else if (req == REQ_OPEN) {
             try {
                 JSONObject d = Export.readAny(this, u);
+                int shrunk = d.optInt("shrunk", 1);
+                PDoc t = PDoc.parse(d);
+                final int k = t != null ? t.detectScale() : 1;
+                final int tw = t != null ? t.w : 0, th = t != null ? t.h : 0;
                 request(op("load", "doc", d));
                 if (canvas != null) ui.post(canvas::fit);
+                if (shrunk > 1 && k <= 1)
+                    Ui.toast(this, "La imagen era muy grande: se abrió achicada ÷" + shrunk + " (" + tw + " × " + th + " px)");
+                if (k > 1) {
+                    new AlertDialog.Builder(this, android.R.style.Theme_Material_Light_Dialog_Alert)
+                            .setTitle("Imagen ampliada ×" + (k * shrunk))
+                            .setMessage("Parece pixel art agrandado (cada píxel ocupa " + (k * shrunk) + " × " + (k * shrunk)
+                                    + "). ¿Volver a su tamaño original de " + (tw / k) + " × " + (th / k) + " px? No se pierde nada"
+                                    + " y se puede deshacer.")
+                            .setNegativeButton("Dejarla así", null)
+                            .setPositiveButton("Volver al tamaño original", (dd, ww) -> request(op("shrink", "k", k)))
+                            .show();
+                }
             } catch (Exception e) {
                 new AlertDialog.Builder(this, android.R.style.Theme_Material_Light_Dialog_Alert).setTitle("No se pudo abrir")
                         .setMessage(String.valueOf(e.getMessage())).setPositiveButton("Cerrar", null).show();

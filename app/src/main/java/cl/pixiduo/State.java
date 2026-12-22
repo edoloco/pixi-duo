@@ -9,11 +9,15 @@ final class State {
     static final String[] NAMES = {"Lápiz", "Borrador", "Cubo de pintura", "Cuentagotas", "Línea", "Rectángulo",
             "Óvalo", "Mover capa", "Texto"};
 
+    static final int MAX_SIZE = 32;
+
     int tool = PENCIL;
     /** Color ARGB: puede ser translúcido. */
     int color = 0xFF000000;
-    /** Tamaño del pincel (1 a 4 píxeles). */
+    /** Tamaño del pincel y la goma (1 a 32 píxeles). */
     int size = 1;
+    /** Pincel redondo (si no, cuadrado). */
+    boolean round;
     /** Capa actual (0 = la de más abajo). */
     int layer = 0;
     /** Cuadro de animación actual (0 = el primero). */
@@ -41,7 +45,7 @@ final class State {
         JSONObject o = new JSONObject();
         try {
             o.put("tool", tool).put("c", color).put("sz", size).put("l", layer).put("f", frame).put("on", onion)
-                    .put("mi", mirror).put("bl", blend).put("fs", fillShape)
+                    .put("rd", round).put("mi", mirror).put("bl", blend).put("fs", fillShape)
                     .put("tx", text).put("tf", font).put("ts", tsize).put("tst", tstyle).put("tk", tscale).put("to", tout);
         } catch (Exception ignored) { }
         return o;
@@ -50,7 +54,8 @@ final class State {
     void from(JSONObject m) {
         tool = Math.max(0, Math.min(COUNT - 1, m.optInt("tool", tool)));
         color = m.optInt("c", color);
-        size = Math.max(1, Math.min(4, m.optInt("sz", size)));
+        size = Math.max(1, Math.min(MAX_SIZE, m.optInt("sz", size)));
+        round = m.optBoolean("rd", round);
         layer = m.optInt("l", layer);
         frame = Math.max(0, m.optInt("f", frame));
         onion = Math.max(0, Math.min(2, m.optInt("on", onion)));
