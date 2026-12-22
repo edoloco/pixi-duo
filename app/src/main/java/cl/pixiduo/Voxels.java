@@ -85,7 +85,7 @@ final class Voxels {
         for (int y = 0; y < H; y++) {
             PDoc.Layer L = d.layers.get(y);
             boolean hidden = !L.vis || L.alpha == 0 || (hideAbove && floor >= 0 && y > floor);
-            px[y] = hidden ? null : L.px;
+            px[y] = hidden ? null : L.cel(0);
             la[y] = L.alpha;
             ghost[y] = !hideAbove && floor >= 0 && y > floor;
         }
@@ -202,7 +202,7 @@ final class Voxels {
         for (int y = 0; y < H; y++) {
             PDoc.Layer L = d.layers.get(y);
             for (int k = 0; k < d.w * d.h; k++) {
-                int c = L.px[k];
+                int c = L.cel(0)[k];
                 if ((c >>> 24) == 0) continue;
                 out[(k / d.w) * W + y * (d.w + 1) + k % d.w] = PDoc.over(0, c, L.alpha);
             }
@@ -230,7 +230,7 @@ final class Voxels {
             PDoc.Layer L = d.layers.get(y);
             if (!L.vis) continue;
             for (int k = 0; k < W * D; k++) {
-                int c = L.px[k];
+                int c = L.cel(0)[k];
                 if ((c >>> 24) == 0) continue;
                 Integer i = map.get(c);
                 if (i == null) {

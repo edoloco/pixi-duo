@@ -26,36 +26,85 @@ final class Export {
 
     static final String FOLDER = "Pixi Duo";
 
-    /** Lo que se ve (capas visibles), ampliado scale veces píxel por píxel. */
-    static Bitmap image(PDoc d, int scale, int onlyLayer) {
+    /** Lo que se ve en el cuadro f (capas visibles, o solo una), ampliado scale veces píxel por píxel. */
+    static Bitmap image(PDoc d, int scale, int onlyLayer, int f) {
+        return toBitmap(pixels(d, onlyLayer, f), d.w, d.h, scale);
+    }
+
+    static int[] pixels(PDoc d, int onlyLayer, int f) {
         int[] px = new int[d.w * d.h];
         if (onlyLayer >= 0) {
             PDoc.Layer L = d.layer(onlyLayer);
-            if (L != null) for (int k = 0; k < px.length; k++) px[k] = (L.px[k] >>> 24) == 0 ? 0 : PDoc.over(0, L.px[k], L.alpha);
-        } else d.compose(px, -1, 0, 0);
-        Bitmap b = Bitmap.createBitmap(d.w, d.h, Bitmap.Config.ARGB_8888);
+            if (L != null) {
+                int[] c = L.cel(f);
+                for (int k = 0; k < px.length; k++) px[k] = (c[k] >>> 24) == 0 ? 0 : PDoc.over(0, c[k], L.alpha);
+            }
+        } else d.compose(px, f, -1, 0, 0);
+        return px;
+    }
+
+    static Bitmap toBitmap(int[] px, int w, int h, int scale) {
+        Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         b.setHasAlpha(true);
-        b.setPixels(px, 0, d.w, 0, 0, d.w, d.h);
+        b.setPixels(px, 0, w, 0, 0, w, h);
         if (scale <= 1) return b;
-        Bitmap s = Bitmap.createScaledBitmap(b, d.w * scale, d.h * scale, false);
+        Bitmap s = Bitmap.createScaledBitmap(b, w * scale, h * scale, false);
         b.recycle();
         return s;
     }
 
+    /**
+     * Hoja de sprites: todos los cuadros en orden, de izquierda a derecha y de arriba abajo, en cols columnas
+     * (0 = todos en una fila), sin separación (cada cuadro mide w × h; sirve directo para motores de juegos).
+     */
+    static Bitmap sheet(PDoc d, int scale, int cols) {
+        int n = d.frames();
+        if (cols <= 0 || cols > n) cols = n;
+        int rows = (n + cols - 1) / cols, W = d.w * cols, H = d.h * rows;
+        int[] out = new int[W * H], px = new int[d.w * d.h];
+        for (int f = 0; f < n; f++) {
+            d.compose(px, f, -1, 0, 0);
+            int ox = (f % cols) * d.w, oy = (f / cols) * d.h;
+            for (int y = 0; y < d.h; y++) System.arraycopy(px, y * d.w, out, (oy + y) * W + ox, d.w);
+        }
+        return toBitmap(out, W, H, scale);
+    }
+
+    /** GIF animado de todos los cuadros (bg = 0 transparente, o un color opaco). */
+    static byte[] gif(PDoc d, int scale, int bg) {
+        int n = d.frames();
+        int[][] fr = new int[n][];
+        int[] dur = new int[n];
+        for (int f = 0; f < n; f++) {
+            fr[f] = new int[d.w * d.h];
+            d.compose(fr[f], f, -1, 0, 0);
+            dur[f] = d.dur(f);
+        }
+        return Gif.encode(fr, d.w, d.h, dur, scale, bg);
+    }
+
     /** Guarda el PNG; devuelve dónde quedó (o lanza el error). */
     static Uri savePng(Context c, Bitmap b, String name) throws Exception {
-        if (!name.toLowerCase(java.util.Locale.ROOT).endsWith(".png")) name += ".png";
+        java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
+        if (!b.compress(Bitmap.CompressFormat.PNG, 100, o)) throw new Exception("No se pudo armar el PNG");
+        return save(c, o.toByteArray(), name, "png", "image/png");
+    }
+
+    /** Guarda una imagen (PNG o GIF) en Imágenes › Pixi Duo. */
+    static Uri save(Context c, byte[] data, String name, String ext, String mime) throws Exception {
+        if (!name.toLowerCase(java.util.Locale.ROOT).endsWith("." + ext)) name += "." + ext;
         if (Build.VERSION.SDK_INT >= 29) {
             ContentResolver cr = c.getContentResolver();
             ContentValues v = new ContentValues();
             v.put(MediaStore.Images.Media.DISPLAY_NAME, name);
-            v.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+            v.put(MediaStore.Images.Media.MIME_TYPE, mime);
             v.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/" + FOLDER);
             v.put(MediaStore.Images.Media.IS_PENDING, 1);
             Uri u = cr.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
             if (u == null) throw new Exception("Android no dejó crear el archivo");
             try (OutputStream out = cr.openOutputStream(u)) {
-                if (out == null || !b.compress(Bitmap.CompressFormat.PNG, 100, out)) throw new Exception("No se pudo escribir");
+                if (out == null) throw new Exception("No se pudo escribir");
+                out.write(data);
             }
             v.clear();
             v.put(MediaStore.Images.Media.IS_PENDING, 0);
@@ -67,9 +116,9 @@ final class Export {
         dir.mkdirs();
         File f = new File(dir, name);
         try (OutputStream out = new FileOutputStream(f)) {
-            if (!b.compress(Bitmap.CompressFormat.PNG, 100, out)) throw new Exception("No se pudo escribir");
+            out.write(data);
         }
-        android.media.MediaScannerConnection.scanFile(c, new String[]{f.getAbsolutePath()}, new String[]{"image/png"}, null);
+        android.media.MediaScannerConnection.scanFile(c, new String[]{f.getAbsolutePath()}, new String[]{mime}, null);
         return Uri.fromFile(f);
     }
 

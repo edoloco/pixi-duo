@@ -4,6 +4,9 @@ App de **pixel art** para Android en **dos pantallas** (sistema ChronOS, como DU
 el dibujo y eliges colores, herramientas y capas; abajo está la mesa de trabajo, con deshacer y rehacer.
 
 - Al abrir ofrece las resoluciones típicas (8×8, 16×16, 32×32, 64×64, Game Boy 160×144, Super NES 256×224…) o una personalizada (hasta 512×512).
+- **Animación por cuadros** (como DUAL Motion): línea de tiempo con miniaturas, duración por cuadro, ▶ reproducir,
+  pantalla completa, velocidad, repetir y papel cebolla. Exporta **GIF animado** y **hoja de sprites**.
+- **Texto en píxeles**: letras 3×5 y 5×7 propias (con ñ y tildes) o del sistema sin suavizar, con contorno.
 - Capas: agregar, duplicar, subir, bajar, combinar, ocultar, opacidad, voltear.
 - Colores con transparencia (alfa), paleta editable y colores recientes.
 - **Modo 3D (cubitos)**, aparte: se arma un modelo piso por piso en la mesa y se ve en 3D en el principal (se gira con

@@ -57,6 +57,12 @@ final class CanvasView extends View {
     private boolean[] visited;
     /** Figura que se está arrastrando (línea, rectángulo, óvalo): celdas aún sin pintar. */
     private int[] shape = new int[0];
+    /** Texto que se está ubicando: el contorno (las letras van en shape). */
+    private int[] tshape = new int[0];
+    private int tshapeN;
+    private int[] tmp;
+    private Text.Mask tmask;
+    private String tkey = "";
     private int shapeN;
     private boolean moving;
     private int mdx, mdy;
@@ -95,6 +101,7 @@ final class CanvasView extends View {
     private void refreshBitmap(PDoc doc) {
         long key = moving ? ((long) host.st().layer << 40) ^ ((long) mdx << 20) ^ mdy : Long.MIN_VALUE;
         if (doc.mode == 1) key = key * 31 + host.st().layer + 1; // 3D: se ve solo el piso actual
+        else key = (key * 31 + host.st().frame) * 7 + (doc.frames() > 1 ? host.st().onion : 0); // cuadro y papel cebolla
         if (bmp != null && bmp.getWidth() == doc.w && bmp.getHeight() == doc.h && bver == doc.version && bkey == key) return;
         if (bmp == null || bmp.getWidth() != doc.w || bmp.getHeight() != doc.h) {
             bmp = Bitmap.createBitmap(doc.w, doc.h, Bitmap.Config.ARGB_8888);
@@ -102,7 +109,14 @@ final class CanvasView extends View {
             buf = new int[doc.w * doc.h];
         }
         if (doc.mode == 1) doc.composeSlice(buf, host.st().layer, moving ? host.st().layer : -1, mdx, mdy);
-        else doc.compose(buf, moving ? host.st().layer : -1, mdx, mdy);
+        else {
+            State st = host.st();
+            doc.compose(buf, st.frame, moving ? st.layer : -1, mdx, mdy);
+            if (st.onion > 0 && doc.frames() > 1) {
+                if (tmp == null || tmp.length != buf.length) tmp = new int[buf.length];
+                doc.onion(buf, st.frame, st.onion == 2, tmp);
+            }
+        }
         bmp.setPixels(buf, 0, doc.w, 0, 0, doc.w, doc.h);
         bver = doc.version;
         bkey = key;
@@ -125,6 +139,13 @@ final class CanvasView extends View {
         c.drawRect(r, chk);
         c.drawBitmap(bmp, null, r, pix);
         // figura en curso
+        if (tshapeN > 0) {
+            p.setColor(host.st().tout);
+            for (int i = 0; i < tshapeN; i++) {
+                int k = tshape[i], x = k % doc.w, y = k / doc.w;
+                c.drawRect(ox + x * zoom, oy + y * zoom, ox + (x + 1) * zoom, oy + (y + 1) * zoom, p);
+            }
+        }
         if (shapeN > 0) {
             State st = host.st();
             p.setColor(st.tool == State.ERASER ? 0x88E53935 : st.color);
@@ -279,7 +300,32 @@ final class CanvasView extends View {
             case State.BUCKET:
                 ax = cx; ay = cy;
                 break;
+            case State.TEXT:
+                buildText(doc, st);
+                invalidate();
+                break;
         }
+    }
+
+    /** Texto: las letras (shape) y el contorno (tshape), centrados en el dedo. */
+    private void buildText(PDoc doc, State st) {
+        String k = st.text + "|" + st.font + "|" + st.tsize + "|" + st.tstyle + "|" + st.tscale + "|" + (st.tout != 0);
+        if (tmask == null || !k.equals(tkey)) {
+            tmask = Text.raster(st.text, st.font, st.tsize, st.tstyle, st.tscale, st.tout != 0);
+            tkey = k;
+        }
+        Text.Mask m = tmask;
+        int x0 = cx - m.w / 2, y0 = cy - m.h / 2;
+        Cells f = new Cells(m.w * m.h), o = new Cells(m.w * m.h);
+        for (int y = 0; y < m.h; y++)
+            for (int x = 0; x < m.w; x++) {
+                int X = x0 + x, Y = y0 + y;
+                if (X < 0 || Y < 0 || X >= doc.w || Y >= doc.h) continue;
+                if (m.fill[y * m.w + x]) f.add(Y * doc.w + X);
+                else if (m.outline != null && m.outline[y * m.w + x]) o.add(Y * doc.w + X);
+            }
+        shape = f.a; shapeN = f.n;
+        tshape = o.a; tshapeN = o.n;
     }
 
     private void drag(float x, float y) {
@@ -302,6 +348,7 @@ final class CanvasView extends View {
             case State.RECT:
             case State.OVAL: buildShape(doc, st); invalidate(); break;
             case State.MOVE: mdx = cx - ax; mdy = cy - ay; invalidate(); break;
+            case State.TEXT: buildText(doc, st); invalidate(); break;
         }
     }
 
@@ -313,7 +360,7 @@ final class CanvasView extends View {
                 if (commit && ax >= 0 && ay >= 0 && ax < doc.w && ay < doc.h) {
                     JSONObject o = new JSONObject();
                     try {
-                        o.put("op", "fill").put("l", st.layer).put("x", ax).put("y", ay).put("c", st.color).put("b", st.blend ? 1 : 0);
+                        o.put("op", "fill").put("l", st.layer).put("f", st.frame).put("x", ax).put("y", ay).put("c", st.color).put("b", st.blend ? 1 : 0);
                     } catch (Exception ignored) { }
                     host.submit(o);
                 }
@@ -329,11 +376,24 @@ final class CanvasView extends View {
                 }
                 shapeN = 0;
                 break;
+            case State.TEXT:
+                if (commit && (shapeN > 0 || tshapeN > 0)) {
+                    g = ++gSeq; // contorno y letras: un solo paso de deshacer
+                    Cells o = new Cells(tshapeN);
+                    for (int i = 0; i < tshapeN; i++) o.add(tshape[i]);
+                    emitColor(st, o, st.tout);
+                    Cells f = new Cells(shapeN);
+                    for (int i = 0; i < shapeN; i++) f.add(shape[i]);
+                    emitColor(st, f, st.color);
+                }
+                shapeN = 0;
+                tshapeN = 0;
+                break;
             case State.MOVE:
                 moving = false;
                 if (commit && (mdx != 0 || mdy != 0)) {
                     JSONObject o = new JSONObject();
-                    try { o.put("op", "shift").put("l", st.layer).put("dx", mdx).put("dy", mdy); } catch (Exception ignored) { }
+                    try { o.put("op", "shift").put("l", st.layer).put("f", st.frame).put("dx", mdx).put("dy", mdy); } catch (Exception ignored) { }
                     mdx = mdy = 0;
                     host.submit(o);
                 }
@@ -423,13 +483,18 @@ final class CanvasView extends View {
     }
 
     private void emit(State st, Cells out) {
+        boolean erase = st.tool == State.ERASER;
+        emitColor(st, out, erase ? 0 : st.color);
+    }
+
+    private void emitColor(State st, Cells out, int color) {
         if (out.n == 0) return;
         JSONArray a = new JSONArray();
         for (int i = 0; i < out.n; i++) a.put(out.a[i]);
         boolean erase = st.tool == State.ERASER;
         JSONObject o = new JSONObject();
         try {
-            o.put("op", "paint").put("l", st.layer).put("c", erase ? 0 : st.color)
+            o.put("op", "paint").put("l", st.layer).put("f", st.frame).put("c", color)
                     .put("b", !erase && st.blend ? 1 : 0).put("p", a).put("g", g);
         } catch (Exception ignored) { }
         host.submit(o);
@@ -441,10 +506,11 @@ final class CanvasView extends View {
         int c;
         if (doc.mode == 1) { // 3D: el color del piso actual (no la guía de abajo)
             PDoc.Layer L = doc.layer(host.st().layer);
-            c = L != null ? L.px[y * doc.w + x] : 0;
-        } else {
-            refreshBitmap(doc);
-            c = buf[y * doc.w + x];
+            c = L != null ? L.cel(0)[y * doc.w + x] : 0;
+        } else { // lo que se ve en este cuadro (sin el papel cebolla)
+            int[] t = new int[doc.w * doc.h];
+            doc.compose(t, host.st().frame, -1, 0, 0);
+            c = t[y * doc.w + x];
         }
         if ((c >>> 24) == 0) { host.say("Ahí es transparente"); return; }
         host.pick(c);

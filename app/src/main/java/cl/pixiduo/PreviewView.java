@@ -25,7 +25,9 @@ final class PreviewView extends View {
     boolean showInfo;
     private Bitmap bmp;
     private int[] buf;
-    private int ver = -1;
+    private long ver = -1;
+    /** Qué cuadro mostrar (el actual, o el que va sonando al reproducir). */
+    java.util.function.IntSupplier frame = () -> 0;
     private final Paint pix = new Paint(), p = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF r = new RectF();
 
@@ -45,15 +47,17 @@ final class PreviewView extends View {
             buf = new int[doc.w * doc.h];
             ver = -1;
         }
-        if (ver != doc.version) {
-            if (layer < 0) doc.compose(buf, -1, 0, 0);
+        int f = frame.getAsInt();
+        long key = ((long) doc.version << 20) ^ f;
+        if (ver != key) {
+            if (layer < 0) doc.compose(buf, f, -1, 0, 0);
             else {
                 PDoc.Layer L = doc.layer(layer);
-                if (L != null) System.arraycopy(L.px, 0, buf, 0, buf.length);
+                if (L != null) System.arraycopy(L.cel(f), 0, buf, 0, buf.length);
                 else java.util.Arrays.fill(buf, 0);
             }
             bmp.setPixels(buf, 0, doc.w, 0, 0, doc.w, doc.h);
-            ver = doc.version;
+            ver = key;
         }
         float pad = layer < 0 ? 10 * d : 2 * d, bottom = showInfo ? 18 * d : 0;
         float aw = getWidth() - 2 * pad, ah = getHeight() - 2 * pad - bottom;
@@ -78,7 +82,8 @@ final class PreviewView extends View {
             p.setStyle(Paint.Style.FILL);
             p.setColor(0xFF555555);
             p.setTextSize(12 * d);
-            String s = doc.w + " × " + doc.h + " px" + (z >= 1 ? " · ×" + (int) z : "") + " · fondo: " + BGS[bg] + " (toca para cambiar)";
+            String s = doc.w + " × " + doc.h + " px" + (z >= 1 ? " · ×" + (int) z : "")
+                    + (doc.frames() > 1 ? " · cuadro " + (Math.min(f, doc.frames() - 1) + 1) + "/" + doc.frames() : "") + " · fondo: " + BGS[bg] + " (toca para cambiar)";
             c.drawText(s, pad, getHeight() - 6 * d, p);
         }
     }

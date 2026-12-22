@@ -67,6 +67,16 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
     private final ArrayList<TextView> hideBtns = new ArrayList<>();
     private TextView layersTitle, floorLabel;
     private boolean hideAbove;
+    /** Animación (solo pixel art): lo que se muestra solo en 2D, reproducción y pantalla completa. */
+    private final ArrayList<View> only2d = new ArrayList<>();
+    private final ArrayList<TextView> onionBtns = new ArrayList<>();
+    private TimelineStrip timeline;
+    private TextView frameLabel, playBtn, speedBtn, loopBtn, durBtn;
+    private boolean playing, loop = true;
+    private int playFrame;
+    private float speed = 1;
+    private FrameLayout full;
+    private PreviewView fullView;
     private int shownMode = -1;
     private final VoxelView.Source vsrc = new VoxelView.Source() {
         @Override public PDoc doc() { return doc; }
@@ -209,6 +219,7 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
         super.onStop();
         visible = false;
         if (role == null) return;
+        stopPlay();
         if (isEdit()) send("pxVis", "on", false);
         else if (isView() && connected && !keepStage && !isChangingConfigurations()) send("pxHide");
     }
@@ -342,6 +353,24 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
         fb.addView(copy, lp(dp(50), dp(40), 0, dp(3), 0, 0));
         bar.addView(fb);
         only3d.add(fb);
+        // pixel art: cambiar de cuadro y papel cebolla aquí mismo
+        LinearLayout fa = new LinearLayout(this);
+        fa.setOrientation(LinearLayout.VERTICAL);
+        fa.setGravity(Gravity.CENTER_HORIZONTAL);
+        TextView fprev = Ui.sym(this, "‹", "Cuadro anterior", () -> setFrame(st.frame - 1));
+        TextView fnext = Ui.sym(this, "›", "Cuadro siguiente", () -> setFrame(st.frame + 1));
+        fprev.setTextSize(24);
+        fnext.setTextSize(24);
+        frameLabel = Ui.label(this, "", 11, Ui.INK);
+        frameLabel.setGravity(Gravity.CENTER);
+        TextView on = Ui.sym(this, "◐", "Papel cebolla: ver el cuadro anterior (y el siguiente) tenue", this::cycleOnion);
+        onionBtns.add(on);
+        fa.addView(fprev, lp(dp(50), dp(42), 0, dp(10), 0, 0));
+        fa.addView(frameLabel, lp(dp(50), -2, 0, dp(2), 0, dp(2)));
+        fa.addView(fnext, lp(dp(50), dp(42), 0, 0, 0, dp(3)));
+        fa.addView(on, lp(dp(50), dp(38), 0, dp(3), 0, 0));
+        bar.addView(fa);
+        only2d.add(fa);
         FrameLayout.LayoutParams bl = new FrameLayout.LayoutParams(-2, -2, Gravity.END | Gravity.CENTER_VERTICAL);
         bl.setMargins(0, 0, dp(6), 0);
         f.addView(bar, bl);
@@ -367,8 +396,16 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
 
         row.addView(buildTools(), new LinearLayout.LayoutParams(dp(100), -1));
         View center;
-        if (isSolo()) center = buildStage();
-        else center = buildPreview();
+        if (isSolo()) { // la mesa con la animación debajo
+            LinearLayout v = new LinearLayout(this);
+            v.setOrientation(LinearLayout.VERTICAL);
+            v.addView(buildStage(), new LinearLayout.LayoutParams(-1, 0, 1));
+            View a = animPanel();
+            a.setPadding(dp(6), dp(6), dp(6), dp(6));
+            Ui.panel(a, Ui.glass(this));
+            v.addView(a, lp(-1, -2, 0, dp(6), 0, 0));
+            center = v;
+        } else center = buildPreview();
         row.addView(center, lp(0, -1, dp(8), 0, dp(8), 0));
         ((LinearLayout.LayoutParams) center.getLayoutParams()).weight = 1;
         row.addView(buildColors(), new LinearLayout.LayoutParams(dp(196), -1));
@@ -444,6 +481,7 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
         head.addView(mesaLabel);
         box.addView(head);
         preview = new PreviewView(this, () -> doc, -1);
+        preview.frame = this::shownFrame;
         preview.showInfo = true;
         preview.bg = prefs.getInt("bg", 0);
         preview.setOnClickListener(v -> {
@@ -459,7 +497,373 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
         fr.addView(voxel, new FrameLayout.LayoutParams(-1, -1));
         box.addView(fr, new LinearLayout.LayoutParams(-1, 0, 1));
         box.addView(viewButtons(voxel, true), lp(-1, dp(34), 0, dp(4), 0, dp(2)));
+        box.addView(animPanel(), lp(-1, -2, 0, dp(4), 0, dp(2)));
         return box;
+    }
+
+    // ================================================================ animación (como DUAL Motion, en pixel art)
+    /** Barra de reproducción oscura con ▶ rojo, la tira de cuadros y los botones de cuadro. */
+    private View animPanel() {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout bar = new LinearLayout(this);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(4), dp(3), dp(4), dp(3));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xF0263238);
+        bg.setCornerRadius(dp(12));
+        bar.setBackground(bg);
+        Object[][] b = {
+                {"⇤", "Primer cuadro", (Runnable) () -> setFrame(0)},
+                {"‹", "Cuadro anterior", (Runnable) () -> setFrame(st.frame - 1)},
+                {"▶", "Reproducir / pausa", (Runnable) this::togglePlay},
+                {"›", "Cuadro siguiente", (Runnable) () -> setFrame(st.frame + 1)},
+                {"⇥", "Último cuadro", (Runnable) () -> setFrame(doc.frames() - 1)},
+                {"⤢", "Ver a pantalla completa", (Runnable) this::openFull},
+                {"×1", "Velocidad", (Runnable) () -> { speed = speed == 1 ? 2 : speed == 2 ? 0.5f : 1; refreshAnim(); }},
+                {"↻", "Repetir", (Runnable) () -> { loop = !loop; refreshAnim(); }},
+                {"◐", "Papel cebolla en la mesa: no, el anterior, o el anterior y el siguiente", (Runnable) this::cycleOnion}};
+        for (int i = 0; i < b.length; i++) {
+            TextView t = Ui.sym(this, (String) b[i][0], (String) b[i][1], (Runnable) b[i][2]);
+            t.setTextColor(0xFFFFFFFF);
+            t.setTextSize(i == 2 ? 16 : 14);
+            t.setBackground(null);
+            if (i == 2) {
+                GradientDrawable red = new GradientDrawable();
+                red.setShape(GradientDrawable.OVAL);
+                red.setColor(Ui.RED);
+                t.setBackground(red);
+                playBtn = t;
+                bar.addView(t, lp(dp(30), dp(30), dp(2), 0, dp(2), 0));
+                continue;
+            }
+            if (i == 6) speedBtn = t;
+            if (i == 7) loopBtn = t;
+            if (i == 8) onionBtns.add(t);
+            bar.addView(t, weighted(dp(30)));
+        }
+        col.addView(bar, lp(-1, dp(36), 0, 0, 0, 0));
+        timeline = new TimelineStrip(this, new TimelineStrip.Host() {
+            @Override public PDoc doc() { return doc; }
+            @Override public int current() { return st.frame; }
+            @Override public int playing() { return playing ? playFrame : -1; }
+            @Override public void select(int f) { if (playing) stopPlay(); setFrame(f); }
+            @Override public void menu(int f) { setFrame(f); frameMenu(f); }
+            @Override public void add() { request(op("frameAdd", "at", doc.frames())); }
+        });
+        col.addView(timeline, lp(-1, dp(66), 0, dp(4), 0, 0));
+        LinearLayout fr = new LinearLayout(this);
+        Object[][] c = {
+                {"＋", "Cuadro vacío después de este", (Runnable) () -> request(op("frameAdd", "at", st.frame + 1))},
+                {"⧉", "Duplicar este cuadro", (Runnable) () -> request(op("frameAdd", "at", st.frame + 1, "src", st.frame))},
+                {"⇠", "Mover el cuadro a la izquierda", (Runnable) () -> request(op("frameMove", "f", st.frame, "to", st.frame - 1))},
+                {"⇢", "Mover el cuadro a la derecha", (Runnable) () -> request(op("frameMove", "f", st.frame, "to", st.frame + 1))},
+                {"✕", "Borrar este cuadro", (Runnable) this::deleteFrame},
+                {"100 ms", "Duración del cuadro", (Runnable) () -> durDialog(st.frame)}};
+        for (int i = 0; i < c.length; i++) {
+            TextView t = Ui.sym(this, (String) c[i][0], (String) c[i][1], (Runnable) c[i][2]);
+            t.setTextSize(i == 5 ? 11 : 14);
+            if (i == 5) durBtn = t;
+            fr.addView(t, i == 0 ? weighted(dp(30)) : weightedM(dp(30), dp(4)));
+            if (i == 5) ((LinearLayout.LayoutParams) t.getLayoutParams()).weight = 1.6f;
+        }
+        col.addView(fr, lp(-1, -2, 0, dp(4), 0, 0));
+        only2d.add(col);
+        return col;
+    }
+
+    private int shownFrame() { return playing ? playFrame : st.frame; }
+
+    private void refreshAnim() {
+        int n = doc.frames();
+        if (frameLabel != null) frameLabel.setText("Cuadro\n" + (st.frame + 1) + "/" + n);
+        if (durBtn != null) durBtn.setText(doc.dur(st.frame) + " ms");
+        if (playBtn != null) playBtn.setText(playing ? "❚❚" : "▶");
+        if (speedBtn != null) speedBtn.setText(speed == 1 ? "×1" : speed == 2 ? "×2" : "×½");
+        if (loopBtn != null) loopBtn.setAlpha(loop ? 1f : 0.4f);
+        for (TextView t : onionBtns) {
+            t.setText(st.onion == 0 ? "◐" : st.onion == 1 ? "◐‹" : "◐‹›");
+            t.setAlpha(st.onion == 0 ? 0.45f : 1f);
+        }
+        if (timeline != null) timeline.invalidate();
+        if (fullView != null) fullView.invalidate();
+    }
+
+    /** Cambiar el cuadro que se pinta (desde la mesa o el principal). */
+    private void setFrame(int f) {
+        f = Math.max(0, Math.min(doc.frames() - 1, f));
+        if (f == st.frame) return;
+        st.frame = f;
+        if (isEdit()) { refreshAll(); send("pxSel", "f", f); }
+        else stateChanged();
+    }
+
+    private void cycleOnion() {
+        st.onion = (st.onion + 1) % 3;
+        if (isEdit()) { refreshAll(); send("pxSel", "on", st.onion); }
+        else stateChanged();
+        if (doc.frames() < 2) Ui.toast(this, "El papel cebolla se ve cuando hay más de un cuadro");
+    }
+
+    private void deleteFrame() {
+        if (doc.frames() <= 1) { Ui.toast(this, "La animación necesita al menos un cuadro"); return; }
+        request(op("frameDel", "f", st.frame));
+    }
+
+    private final Runnable tick = new Runnable() {
+        @Override public void run() {
+            if (!playing) return;
+            int nf = playFrame + 1;
+            if (nf >= doc.frames()) {
+                if (!loop) { stopPlay(); return; }
+                nf = 0;
+            }
+            playFrame = nf;
+            showPlay();
+            ui.postDelayed(this, Math.max(10, (long) (doc.dur(playFrame) / speed)));
+        }
+    };
+
+    private void togglePlay() { if (playing) stopPlay(); else startPlay(); }
+
+    private void startPlay() {
+        if (doc.frames() < 2) { Ui.toast(this, "Agrega más cuadros para animar (＋ o ⧉)"); return; }
+        playing = true;
+        playFrame = st.frame;
+        ui.removeCallbacks(tick);
+        ui.postDelayed(tick, Math.max(10, (long) (doc.dur(playFrame) / speed)));
+        refreshAnim();
+        showPlay();
+    }
+
+    private void stopPlay() {
+        if (!playing) return;
+        playing = false;
+        ui.removeCallbacks(tick);
+        refreshAnim();
+        showPlay();
+    }
+
+    private void showPlay() {
+        if (preview != null) preview.invalidate();
+        if (mini != null) mini.invalidate();
+        if (fullView != null) fullView.invalidate();
+        if (timeline != null) timeline.invalidate();
+    }
+
+    /** La animación a pantalla completa (como la vista previa de DUAL Motion); tocar cierra. */
+    private void openFull() {
+        if (full != null || root == null) return;
+        full = new FrameLayout(this);
+        full.setBackgroundColor(0xFF15151A);
+        fullView = new PreviewView(this, () -> doc, -1);
+        fullView.frame = this::shownFrame;
+        fullView.bg = preview != null ? preview.bg : prefs.getInt("bg", 0);
+        full.addView(fullView, new FrameLayout.LayoutParams(-1, -1));
+        TextView hint = Ui.label(this, "Toca para cerrar", 12, 0xAAFFFFFF);
+        FrameLayout.LayoutParams hl = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        hl.setMargins(0, 0, 0, dp(6));
+        full.addView(hint, hl);
+        View.OnClickListener close = v -> closeFull();
+        full.setOnClickListener(close);
+        fullView.setOnClickListener(close);
+        root.addView(full, new FrameLayout.LayoutParams(-1, -1));
+        if (!playing && doc.frames() > 1) startPlay();
+    }
+
+    private void closeFull() {
+        if (full == null) return;
+        root.removeView(full);
+        full = null;
+        fullView = null;
+    }
+
+    private void frameMenu(final int f) {
+        String[] items = {"Duplicar", "Cuadro vacío después", "Cuadro vacío antes", "Duración…", "Duración de todos los cuadros…",
+                "Mover a la izquierda", "Mover a la derecha", "Exportar este cuadro como PNG…", "Borrar"};
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Light_Dialog_Alert)
+                .setTitle("Cuadro " + (f + 1) + " de " + doc.frames())
+                .setItems(items, (d, w) -> {
+                    switch (w) {
+                        case 0: request(op("frameAdd", "at", f + 1, "src", f)); break;
+                        case 1: request(op("frameAdd", "at", f + 1)); break;
+                        case 2: request(op("frameAdd", "at", f)); break;
+                        case 3: durDialog(f); break;
+                        case 4: durDialog(-1); break;
+                        case 5: request(op("frameMove", "f", f, "to", f - 1)); break;
+                        case 6: request(op("frameMove", "f", f, "to", f + 1)); break;
+                        case 7: exportFrameDialog(); break;
+                        case 8: deleteFrame(); break;
+                    }
+                }).show();
+    }
+
+    /** Duración de un cuadro (f) o de todos (f = −1): en ms, con su equivalente en cuadros por segundo. */
+    private void durDialog(final int f) {
+        final int[] ms = {40, 50, 63, 83, 100, 125, 150, 200, 250, 333, 500, 1000};
+        String[] items = new String[ms.length + 1];
+        for (int i = 0; i < ms.length; i++)
+            items[i] = ms[i] + " ms  ·  " + (Math.round(10000f / ms[i]) / 10f) + " cuadros por segundo";
+        items[ms.length] = "Otra…";
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Light_Dialog_Alert)
+                .setTitle(f < 0 ? "Duración de todos los cuadros" : "Duración del cuadro " + (f + 1) + " (ahora " + doc.dur(f) + " ms)")
+                .setItems(items, (d, w) -> {
+                    if (w < ms.length) setDur(f, ms[w]);
+                    else {
+                        final EditText e = number("ms", f < 0 ? doc.dur(st.frame) : doc.dur(f));
+                        FrameLayout fl = new FrameLayout(this);
+                        fl.setPadding(dp(20), dp(8), dp(20), 0);
+                        fl.addView(e);
+                        new AlertDialog.Builder(this, android.R.style.Theme_Material_Light_Dialog_Alert)
+                                .setTitle("Milisegundos (10 a 10000)").setView(fl)
+                                .setNegativeButton("Cancelar", null)
+                                .setPositiveButton("Listo", (d2, w2) -> { int v = parse(e); if (v >= 10 && v <= 10000) setDur(f, v); })
+                                .show();
+                    }
+                }).show();
+    }
+
+    private void setDur(int f, int ms) {
+        if (f < 0) request(op("frameDur", "all", true, "ms", ms));
+        else request(op("frameDur", "f", f, "ms", ms));
+    }
+
+    // ================================================================ texto
+    /** Elegir el texto, la letra, el tamaño y el contorno; después se ubica tocando la mesa. */
+    private void textDialog() {
+        final State t = new State();
+        t.from(st.toJson());
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(16), dp(8), dp(16), 0);
+        final EditText et = new EditText(this);
+        et.setText(t.text);
+        et.setHint("Escribe el texto");
+        et.setSingleLine(false);
+        et.setMaxLines(4);
+        et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        box.addView(et);
+        final View pv = new View(this) {
+            final Paint p = new Paint();
+            final RectF r = new RectF();
+            @Override protected void onDraw(Canvas c) {
+                r.set(0, 0, getWidth(), getHeight());
+                Ui.checker(c, r, dp(6), p);
+                Text.Mask m = Text.raster(t.text, t.font, t.tsize, t.tstyle, t.tscale, t.tout != 0);
+                float z = Math.max(1, Math.min((getWidth() - dp(8)) / (float) m.w, (getHeight() - dp(8)) / (float) m.h));
+                if (z > 1) z = (float) Math.floor(z);
+                float ox = (getWidth() - m.w * z) / 2, oy = (getHeight() - m.h * z) / 2;
+                for (int y = 0; y < m.h; y++)
+                    for (int x = 0; x < m.w; x++) {
+                        int col = m.fill[y * m.w + x] ? st.color : m.outline != null && m.outline[y * m.w + x] ? t.tout : 0;
+                        if (col == 0) continue;
+                        p.setColor(col);
+                        c.drawRect(ox + x * z, oy + y * z, ox + (x + 1) * z, oy + (y + 1) * z, p);
+                    }
+                p.setColor(0xFF555555);
+                p.setTextSize(dp(10));
+                c.drawText(m.w + " × " + m.h + " px", dp(4), getHeight() - dp(4), p);
+            }
+        };
+        box.addView(pv, lp(-1, dp(90), 0, dp(6), 0, dp(4)));
+        et.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) { }
+            @Override public void afterTextChanged(android.text.Editable s) { t.text = s.toString(); pv.invalidate(); }
+        });
+        // letra
+        box.addView(Ui.label(this, "Letra", 13, 0xFF555555));
+        final LinearLayout sysRow = new LinearLayout(this);
+        final TextView[] fb = new TextView[Text.FONTS.length];
+        LinearLayout frow = new LinearLayout(this);
+        for (int i = 0; i < fb.length; i++) {
+            final int k = i;
+            fb[i] = Ui.sym(this, Text.FONTS[i], Text.FONTS[i], null);
+            fb[i].setTextSize(12);
+            fb[i].setOnClickListener(v -> {
+                t.font = k;
+                for (int j = 0; j < fb.length; j++) Ui.mark(fb[j], j == k, false);
+                sysRow.setVisibility(k == 2 ? View.VISIBLE : View.GONE);
+                pv.invalidate();
+            });
+            Ui.mark(fb[i], i == t.font, false);
+            frow.addView(fb[i], i == 0 ? weighted(dp(34)) : weightedM(dp(34), dp(4)));
+        }
+        box.addView(frow, lp(-1, -2, 0, dp(4), 0, 0));
+        // letras del sistema: alto en px y estilo
+        sysRow.setGravity(Gravity.CENTER_VERTICAL);
+        sysRow.addView(Ui.label(this, "Alto ", 12, Ui.INK));
+        final EditText es = number("px", t.tsize);
+        es.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) { }
+            @Override public void afterTextChanged(android.text.Editable s) {
+                int v = parse(es);
+                if (v >= 5 && v <= 128) { t.tsize = v; pv.invalidate(); }
+            }
+        });
+        sysRow.addView(es, new LinearLayout.LayoutParams(dp(56), -2));
+        final TextView[] sb = new TextView[Text.STYLES.length];
+        for (int i = 0; i < sb.length; i++) {
+            final int k = i;
+            sb[i] = Ui.sym(this, Text.STYLES[i], "Estilo " + Text.STYLES[i], null);
+            sb[i].setTextSize(11);
+            sb[i].setOnClickListener(v -> { t.tstyle = k; for (int j = 0; j < sb.length; j++) Ui.mark(sb[j], j == k, false); pv.invalidate(); });
+            Ui.mark(sb[i], i == t.tstyle, false);
+            sysRow.addView(sb[i], weightedM(dp(30), dp(3)));
+        }
+        sysRow.setVisibility(t.font == 2 ? View.VISIBLE : View.GONE);
+        box.addView(sysRow, lp(-1, -2, 0, dp(4), 0, 0));
+        // tamaño
+        box.addView(Ui.label(this, "Tamaño de cada píxel", 13, 0xFF555555), lp(-2, -2, 0, dp(8), 0, 0));
+        LinearLayout krow = new LinearLayout(this);
+        final TextView[] kb = new TextView[4];
+        for (int i = 0; i < 4; i++) {
+            final int k = i + 1;
+            kb[i] = Ui.sym(this, "×" + k, "Cada píxel de la letra ocupa " + k + " × " + k, null);
+            kb[i].setTextSize(13);
+            kb[i].setOnClickListener(v -> { t.tscale = k; for (int j = 0; j < 4; j++) Ui.mark(kb[j], j + 1 == k, false); pv.invalidate(); });
+            Ui.mark(kb[i], k == t.tscale, false);
+            krow.addView(kb[i], i == 0 ? weighted(dp(32)) : weightedM(dp(32), dp(4)));
+        }
+        box.addView(krow, lp(-1, -2, 0, dp(4), 0, 0));
+        // contorno
+        box.addView(Ui.label(this, "Contorno (1 píxel alrededor)", 13, 0xFF555555), lp(-2, -2, 0, dp(8), 0, 0));
+        LinearLayout orow = new LinearLayout(this);
+        final String[] on = {"Sin contorno", "Negro", "Blanco", "Otro…"};
+        final TextView[] ob = new TextView[on.length];
+        final Runnable markO = () -> {
+            Ui.mark(ob[0], t.tout == 0, false);
+            Ui.mark(ob[1], t.tout == 0xFF000000, false);
+            Ui.mark(ob[2], t.tout == 0xFFFFFFFF, false);
+            Ui.mark(ob[3], t.tout != 0 && t.tout != 0xFF000000 && t.tout != 0xFFFFFFFF, false);
+            pv.invalidate();
+        };
+        for (int i = 0; i < on.length; i++) {
+            final int k = i;
+            ob[i] = Ui.sym(this, on[i], on[i], null);
+            ob[i].setTextSize(11);
+            ob[i].setOnClickListener(v -> {
+                if (k == 3) { mixer(t.tout != 0 ? t.tout : 0xFF7E57C2, "Color del contorno", c -> { t.tout = c == 0 ? 0x01000000 : c; markO.run(); }); return; }
+                t.tout = k == 0 ? 0 : k == 1 ? 0xFF000000 : 0xFFFFFFFF;
+                markO.run();
+            });
+            orow.addView(ob[i], i == 0 ? weighted(dp(32)) : weightedM(dp(32), dp(4)));
+        }
+        markO.run();
+        box.addView(orow, lp(-1, -2, 0, dp(4), 0, dp(4)));
+        box.addView(Ui.label(this, "Las letras usan el color elegido. Después toca la mesa: el texto sigue al dedo y queda donde lo sueltas.",
+                11, 0xFF777777), lp(-2, -2, 0, dp(4), 0, dp(6)));
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Light_Dialog_Alert)
+                .setTitle("Texto").setView(scrollable(box))
+                .setNegativeButton("Cancelar", null)
+                .setPositiveButton("Listo", (d, w) -> {
+                    if (t.text.trim().isEmpty()) { Ui.toast(this, "Escribe algo"); return; }
+                    st.text = t.text; st.font = t.font; st.tsize = t.tsize; st.tstyle = t.tstyle; st.tscale = t.tscale; st.tout = t.tout;
+                    st.tool = State.TEXT;
+                    stateChanged();
+                    Ui.toast(this, "Toca la mesa donde va el texto");
+                }).show();
     }
 
     /** Botones de la vista 3D: ángulos, fondo y ocultar los pisos de arriba. */
@@ -552,6 +956,7 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
         Ui.panel(col, Ui.glass(this));
         if (isSolo()) { // en un teléfono, una vista chica de cómo se ve
             mini = new PreviewView(this, () -> doc, -1);
+            mini.frame = this::shownFrame;
             mini.bg = prefs.getInt("bg", 0);
             mini.setOnClickListener(v -> { mini.bg = (mini.bg + 1) % PreviewView.BGS.length; prefs.edit().putInt("bg", mini.bg).apply(); mini.invalidate(); });
             miniVox = new VoxelView(this, vsrc);
@@ -620,6 +1025,8 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
         if (voxel != null) voxel.setVisibility(on);
         if (miniVox != null) miniVox.setVisibility(on);
         for (View v : only3d) v.setVisibility(on);
+        for (View v : only2d) v.setVisibility(off);
+        refreshAnim();
         for (TextView h : hideBtns) Ui.mark(h, hideAbove, false);
         if (floorLabel != null) floorLabel.setText("Piso\n" + (st.layer + 1) + "/" + doc.layers.size());
         if (layersTitle != null) layersTitle.setText(m3 ? "Pisos (arriba primero)" : "Capas");
@@ -635,7 +1042,7 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
         l = Math.max(0, Math.min(doc.layers.size() - 1, l));
         if (l == st.layer) return;
         st.layer = l;
-        if (isEdit()) { refreshAll(); send("pxLayer", "l", l); }
+        if (isEdit()) { refreshAll(); send("pxSel", "l", l); }
         else stateChanged();
     }
 
@@ -699,6 +1106,7 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
         eye.setOnClickListener(v -> request(op("layerSet", "l", i, "vis", !L.vis)));
         r.addView(eye, new LinearLayout.LayoutParams(dp(26), dp(36)));
         PreviewView th = new PreviewView(this, () -> doc, i);
+        th.frame = () -> st.frame;
         th.setTag("thumb");
         r.addView(th, new LinearLayout.LayoutParams(dp(36), dp(36)));
         LinearLayout tx = new LinearLayout(this);
@@ -769,6 +1177,8 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
 
     private void clampState() {
         st.layer = Math.max(0, Math.min(st.layer, doc.layers.size() - 1));
+        st.frame = Math.max(0, Math.min(st.frame, doc.frames() - 1));
+        if (playFrame >= doc.frames()) playFrame = 0;
     }
 
     // ================================================================ órdenes
@@ -808,18 +1218,21 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
 
     /** Principal o solo: la capa elegida sigue a lo que pasó (capa nueva, movida, combinada…). */
     private void afterOp(JSONObject o) {
-        int old = st.layer, l = o.optInt("l", st.layer);
+        int old = st.layer, oldF = st.frame, l = o.optInt("l", st.layer), f = o.optInt("f", -1);
         switch (o.optString("op")) {
             case "layerAdd": st.layer = o.optInt("at", st.layer); break;
             case "layerDup": st.layer = l + 1; break;
             case "layerDel":
             case "layerMerge": st.layer = Math.max(0, l - 1); break;
             case "layerMove": st.layer = o.optInt("to", st.layer); break;
-            case "new": st.layer = 0; break;
-            case "load": st.layer = doc.mode == 1 ? 0 : doc.layers.size() - 1; break;
+            case "new": st.layer = 0; st.frame = 0; break;
+            case "load": st.layer = doc.mode == 1 ? 0 : doc.layers.size() - 1; st.frame = 0; break;
+            case "frameAdd": st.frame = o.optInt("at", st.frame); break;
+            case "frameDel": if (f < st.frame || st.frame >= doc.frames()) st.frame--; break;
+            case "frameMove": if (f == st.frame) st.frame = Math.max(0, Math.min(doc.frames() - 1, o.optInt("to", f))); break;
         }
         clampState();
-        if (old != st.layer) stateChanged();
+        if (old != st.layer || oldF != st.frame) stateChanged();
     }
 
     private void stateChanged() {
@@ -832,6 +1245,7 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
     }
 
     private void setTool(int t) {
+        if (t == State.TEXT) { textDialog(); return; } // el texto se elige antes de ubicarlo
         st.tool = t;
         stateChanged();
     }
@@ -905,7 +1319,16 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
                 }
                 break;
             }
-            case "pxLayer": // la mesa cambió de piso
+            case "pxSel": // la mesa cambió de piso, de cuadro o el papel cebolla
+                if (isView()) {
+                    if (m.has("l")) st.layer = m.optInt("l", st.layer);
+                    if (m.has("f")) st.frame = m.optInt("f", st.frame);
+                    if (m.has("on")) st.onion = Math.max(0, Math.min(2, m.optInt("on", st.onion)));
+                    clampState();
+                    stateChanged();
+                }
+                break;
+            case "pxLayer": // la mesa cambió de piso (versión anterior)
                 if (isView()) { st.layer = m.optInt("l", st.layer); clampState(); stateChanged(); }
                 break;
             case "pxMode": // el principal cambia entre pixel art y 3D (la mesa guarda cada uno aparte)
@@ -1352,13 +1775,13 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
         items.add("Duplicar"); acts.add(() -> request(op("layerDup", "l", i)));
         if (m3) {
             items.add("Copiar aquí el piso de abajo");
-            acts.add(() -> { if (i == 0) Ui.toast(this, "Es el piso de abajo"); else request(op("copyBelow", "l", i)); });
+            acts.add(() -> { if (i == 0) Ui.toast(this, "Es el piso de abajo"); else request(op("copyBelow", "l", i, "f", st.frame)); });
         }
         items.add(m3 ? "Combinar con el piso de abajo" : "Combinar con la de abajo");
         acts.add(() -> { if (i == 0) Ui.toast(this, m3 ? "Es el piso de abajo" : "Es la capa de más abajo"); else request(op("layerMerge", "l", i)); });
-        items.add("Limpiar (dejarl" + (m3 ? "o" : "a") + " vací" + (m3 ? "o" : "a") + ")"); acts.add(() -> request(op("clear", "l", i)));
-        items.add("Voltear horizontal"); acts.add(() -> request(op("flip", "l", i, "v", 0)));
-        items.add(m3 ? "Voltear de adelante hacia atrás" : "Voltear vertical"); acts.add(() -> request(op("flip", "l", i, "v", 1)));
+        items.add("Limpiar (dejarl" + (m3 ? "o" : "a") + " vací" + (m3 ? "o" : "a") + ")"); acts.add(() -> request(op("clear", "l", i, "f", st.frame)));
+        items.add("Voltear horizontal"); acts.add(() -> request(op("flip", "l", i, "f", st.frame, "v", 0)));
+        items.add(m3 ? "Voltear de adelante hacia atrás" : "Voltear vertical"); acts.add(() -> request(op("flip", "l", i, "f", st.frame, "v", 1)));
         items.add(L.vis ? "Ocultar" : "Mostrar"); acts.add(() -> request(op("layerSet", "l", i, "vis", !L.vis)));
         items.add("Eliminar"); acts.add(this::deleteLayer);
         new AlertDialog.Builder(this, android.R.style.Theme_Material_Light_Dialog_Alert)
@@ -1494,6 +1917,107 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
             return;
         }
         if (doc.mode == 1) { export3dDialog(); return; }
+        if (doc.frames() > 1) { animExportDialog(); return; }
+        exportFrameDialog();
+    }
+
+    /** Pixel art con varios cuadros: este cuadro, GIF animado u hoja de sprites. */
+    private void animExportDialog() {
+        String[] items = {"Este cuadro como PNG…", "GIF animado…", "Hoja de sprites (PNG, todos los cuadros)…"};
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Light_Dialog_Alert)
+                .setTitle("Exportar (" + doc.frames() + " cuadros, " + (Math.round(doc.total() / 100f) / 10f) + " s)")
+                .setItems(items, (d, w) -> {
+                    if (w == 0) exportFrameDialog();
+                    else if (w == 1) gifDialog();
+                    else sheetDialog();
+                }).show();
+    }
+
+    private void gifDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), 0);
+        box.addView(Ui.label(this, "Tamaño (cada píxel se agranda sin suavizar)", 13, 0xFF555555));
+        final int[] scales = {1, 2, 4, 8, 16};
+        final int[] sc = {Math.min(prefs.getInt("gscale", 4), 16)};
+        final TextView[] sb = new TextView[scales.length];
+        LinearLayout row = new LinearLayout(this);
+        final TextView dims = Ui.label(this, "", 12, 0xFF555555);
+        final Runnable mark = () -> {
+            for (int i = 0; i < scales.length; i++) Ui.mark(sb[i], scales[i] == sc[0], false);
+            dims.setText((doc.w * sc[0]) + " × " + (doc.h * sc[0]) + " px · " + doc.frames() + " cuadros · repite siempre");
+        };
+        for (int i = 0; i < scales.length; i++) {
+            final int s = scales[i];
+            boolean ok = doc.w * s <= 2048 && doc.h * s <= 2048;
+            sb[i] = Ui.sym(this, "×" + s, (doc.w * s) + " × " + (doc.h * s) + " px", null);
+            sb[i].setTextSize(13);
+            sb[i].setEnabled(ok);
+            sb[i].setAlpha(ok ? 1f : 0.3f);
+            sb[i].setOnClickListener(v -> { sc[0] = s; mark.run(); });
+            row.addView(sb[i], i == 0 ? weighted(dp(36)) : weightedM(dp(36), dp(4)));
+        }
+        if (doc.w * sc[0] > 2048 || doc.h * sc[0] > 2048) sc[0] = 1;
+        box.addView(row, lp(-1, -2, 0, dp(4), 0, 0));
+        box.addView(dims, lp(-2, -2, 0, dp(4), 0, 0));
+        box.addView(Ui.label(this, "Fondo (el GIF no tiene transparencia a medias)", 13, 0xFF555555), lp(-2, -2, 0, dp(10), 0, 0));
+        final String[] bn = {"Transparente", "Blanco", "Negro"};
+        final int[] bgs = {0, 0xFFFFFFFF, 0xFF000000};
+        final int[] bg = {prefs.getInt("gbg", 0)};
+        final TextView[] bb = new TextView[3];
+        LinearLayout brow = new LinearLayout(this);
+        for (int i = 0; i < 3; i++) {
+            final int k = i;
+            bb[i] = Ui.sym(this, bn[i], bn[i], null);
+            bb[i].setTextSize(12);
+            bb[i].setOnClickListener(v -> { bg[0] = k; for (int j = 0; j < 3; j++) Ui.mark(bb[j], j == k, false); });
+            Ui.mark(bb[i], i == bg[0], false);
+            brow.addView(bb[i], i == 0 ? weighted(dp(34)) : weightedM(dp(34), dp(4)));
+        }
+        box.addView(brow, lp(-1, -2, 0, dp(4), 0, dp(6)));
+        mark.run();
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Light_Dialog_Alert)
+                .setTitle("GIF animado").setView(scrollable(box))
+                .setNegativeButton("Cancelar", null)
+                .setPositiveButton("Exportar", (d, w) -> {
+                    prefs.edit().putInt("gscale", sc[0]).putInt("gbg", bg[0]).apply();
+                    final PDoc copy = new PDoc();
+                    copy.load(doc.toJson());
+                    final int scale = sc[0], color = bgs[bg[0]];
+                    final String name = "pixi-anim-" + stamp();
+                    Ui.toast(this, "Armando el GIF…");
+                    new Thread(() -> {
+                        try {
+                            byte[] data = Export.gif(copy, scale, color);
+                            Uri u = Export.save(this, data, name, "gif", "image/gif");
+                            ui.post(() -> savedDialog(u, name + ".gif", "image/gif", "GIF listo"));
+                        } catch (Throwable e) {
+                            ui.post(() -> Ui.toast(this, "No se pudo exportar: " + e.getMessage()));
+                        }
+                    }, "px-gif").start();
+                }).show();
+    }
+
+    private void sheetDialog() {
+        final int n = doc.frames(), grid = (int) Math.ceil(Math.sqrt(n));
+        final int[][] opts = {{0, 1}, {0, 4}, {grid, 1}, {grid, 4}};
+        String[] items = new String[opts.length];
+        for (int i = 0; i < opts.length; i++) {
+            int cols = opts[i][0] == 0 ? n : opts[i][0], rows = (n + cols - 1) / cols, s = opts[i][1];
+            items[i] = (opts[i][0] == 0 ? "Una fila" : "Cuadrícula " + cols + " × " + rows) + " ×" + s + "  ·  "
+                    + (doc.w * cols * s) + " × " + (doc.h * rows * s) + " px";
+        }
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Light_Dialog_Alert)
+                .setTitle("Hoja de sprites")
+                .setItems(items, (d, w) -> {
+                    final int cols = opts[w][0], s = opts[w][1];
+                    int cw = cols == 0 ? n : cols, rows = (n + cw - 1) / cw;
+                    if ((long) doc.w * cw * s * doc.h * rows * s > 40_000_000L) { Ui.toast(this, "Queda muy grande: elige ×1"); return; }
+                    exportPng("pixi-sprites-" + stamp(), () -> Export.sheet(doc, s, cols));
+                }).show();
+    }
+
+    private void exportFrameDialog() {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(20), dp(8), dp(20), 0);
@@ -1538,7 +2062,7 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
                 .setPositiveButton("Exportar", (d, w) -> {
                     prefs.edit().putInt("scale", chosen[0]).apply();
                     final int sc = chosen[0], ly = only.isChecked() ? st.layer : -1;
-                    exportPng(name.getText().toString().trim(), () -> Export.image(doc, sc, ly));
+                    exportPng(name.getText().toString().trim(), () -> Export.image(doc, sc, ly, st.frame));
                 }).show();
     }
 
@@ -1568,18 +2092,23 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
             android.graphics.Bitmap b = make.get();
             final Uri u = Export.savePng(this, b, name);
             b.recycle();
-            new AlertDialog.Builder(this, android.R.style.Theme_Material_Light_Dialog_Alert)
-                    .setTitle("PNG listo")
-                    .setMessage("Quedó en Imágenes › " + Export.FOLDER + " como " + name + ".png")
-                    .setNegativeButton("Cerrar", null)
-                    .setPositiveButton("Compartir", (d, w) -> {
-                        Intent s = new Intent(Intent.ACTION_SEND).setType("image/png").putExtra(Intent.EXTRA_STREAM, u)
-                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                        try { startActivity(Intent.createChooser(s, "Compartir PNG")); } catch (Exception ignored) { }
-                    }).show();
+            savedDialog(u, name + ".png", "image/png", "PNG listo");
         } catch (Exception e) {
             Ui.toast(this, "No se pudo exportar: " + e.getMessage());
         }
+    }
+
+    private void savedDialog(final Uri u, String file, final String mime, String title) {
+        if (isFinishing()) return;
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Light_Dialog_Alert)
+                .setTitle(title)
+                .setMessage("Quedó en Imágenes › " + Export.FOLDER + " como " + file)
+                .setNegativeButton("Cerrar", null)
+                .setPositiveButton("Compartir", (d, w) -> {
+                    Intent s = new Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, u)
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    try { startActivity(Intent.createChooser(s, "Compartir")); } catch (Exception ignored) { }
+                }).show();
     }
 
     // ================================================================ cerrar, acerca de, conexión
