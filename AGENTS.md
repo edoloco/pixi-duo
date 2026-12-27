@@ -106,6 +106,8 @@ con lo que hay; apagado lo reemplaza, así se pueden pintar píxeles translúcid
 - Cada capa tiene un dibujo por cuadro; todo lo que se pinta va al cuadro `st.frame` (las órdenes llevan `f`).
 - Principal: bajo la vista, la barra oscura (⇤ ‹ ▶ › ⇥, ⤢ pantalla completa, velocidad ×1/×2/×½, ↻ repetir,
   ◐ papel cebolla), la tira de cuadros y ＋ ⧉ ⇠ ⇢ ✕ y la duración. En solo, todo eso va bajo la mesa.
+  El último botón de la barra (▾ / ▴) minimiza el panel: queda solo la barra de reproducción y la vista (o la mesa,
+  en solo) gana el espacio de la tira y los botones de cuadro (pref `animMin`, se recuerda).
   La reproducción corre en el principal/solo (`tick`, cada cuadro dura `dur/speed`); la vista y la pantalla completa
   muestran `shownFrame()`. La mesa no reproduce.
 - Mesa: ‹ › cambian de cuadro y ◐ el papel cebolla (avisan al principal con `pxSel {f? l? on?}`). Papel cebolla:

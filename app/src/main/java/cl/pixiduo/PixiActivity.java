@@ -72,6 +72,10 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
     private final ArrayList<TextView> onionBtns = new ArrayList<>();
     private TimelineStrip timeline;
     private TextView frameLabel, playBtn, speedBtn, loopBtn, durBtn;
+    /** Panel de animación minimizado: queda solo la barra de reproducción (más espacio para dibujar). */
+    private boolean animMin;
+    private final ArrayList<View> animBodies = new ArrayList<>();
+    private final ArrayList<TextView> animMinBtns = new ArrayList<>();
     private boolean playing, loop = true;
     private int playFrame;
     private float speed = 1;
@@ -557,7 +561,15 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
             if (i == 8) onionBtns.add(t);
             bar.addView(t, weighted(dp(30)));
         }
+        TextView mn = Ui.sym(this, "▾", "Minimizar o mostrar la línea de tiempo", this::toggleAnimMin);
+        mn.setTextColor(0xFFFFFFFF);
+        mn.setTextSize(14);
+        mn.setBackground(null);
+        bar.addView(mn, weighted(dp(30)));
+        animMinBtns.add(mn);
         col.addView(bar, lp(-1, dp(36), 0, 0, 0, 0));
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
         timeline = new TimelineStrip(this, new TimelineStrip.Host() {
             @Override public PDoc doc() { return doc; }
             @Override public int current() { return st.frame; }
@@ -566,7 +578,7 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
             @Override public void menu(int f) { setFrame(f); frameMenu(f); }
             @Override public void add() { request(op("frameAdd", "at", doc.frames())); }
         });
-        col.addView(timeline, lp(-1, dp(66), 0, dp(4), 0, 0));
+        body.addView(timeline, lp(-1, dp(66), 0, dp(4), 0, 0));
         LinearLayout fr = new LinearLayout(this);
         Object[][] c = {
                 {"＋", "Cuadro vacío después de este", (Runnable) () -> request(op("frameAdd", "at", st.frame + 1))},
@@ -582,12 +594,22 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
             fr.addView(t, i == 0 ? weighted(dp(30)) : weightedM(dp(30), dp(4)));
             if (i == 5) ((LinearLayout.LayoutParams) t.getLayoutParams()).weight = 1.6f;
         }
-        col.addView(fr, lp(-1, -2, 0, dp(4), 0, 0));
+        body.addView(fr, lp(-1, -2, 0, dp(4), 0, 0));
+        col.addView(body);
+        animBodies.add(body);
+        animMin = prefs.getBoolean("animMin", false);
         only2d.add(col);
         return col;
     }
 
     private int shownFrame() { return playing ? playFrame : st.frame; }
+
+    private void toggleAnimMin() {
+        animMin = !animMin;
+        prefs.edit().putBoolean("animMin", animMin).apply();
+        refreshAnim();
+        if (canvas != null) canvas.post(canvas::fit); // la mesa (en un teléfono) aprovecha el espacio
+    }
 
     private void refreshAnim() {
         int n = doc.frames();
@@ -600,6 +622,8 @@ public final class PixiActivity extends Activity implements CanvasView.Host, Net
             t.setText(st.onion == 0 ? "◐" : st.onion == 1 ? "◐‹" : "◐‹›");
             t.setAlpha(st.onion == 0 ? 0.45f : 1f);
         }
+        for (View v : animBodies) v.setVisibility(animMin ? View.GONE : View.VISIBLE);
+        for (TextView t : animMinBtns) t.setText(animMin ? "▴" : "▾");
         if (timeline != null) timeline.invalidate();
         if (fullView != null) fullView.invalidate();
     }
